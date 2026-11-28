@@ -3,6 +3,7 @@
 // line must fail to.
 
 import ProximityEffect, {
+    type EaseBy,
     type NodeData,
     type Point,
     type PointerLeave,
@@ -27,7 +28,7 @@ const params: ProximityEffectParams = {
     threshold: 10, runoff: 200, invert: true, direction: "horizontal", attack: 0.5, decay: 0.2,
     offsetX: 1, offsetY: 2, jitter: 3, jitterX: 4, jitterY: 5, jitterMethod: "gaussian",
     tolerance: 0.01, FPS: 30, target: el, primeDistances: true, zIndex: true, perspectiveOrigin: true, perspective: 500, reducedMotion: "snap",
-    scaleEffect: 0.5, pointerLeave: "hold", touchDrag: el, autoUpdate: false,
+    scaleEffect: 0.5, pointerLeave: "hold", touchDrag: el, autoUpdate: false, easeBy: "time",
 };
 const pe = new ProximityEffect(el, params);
 new ProximityEffect(el, { FPS: false, target: null, threshold: null });
@@ -43,6 +44,8 @@ new ProximityEffect(el, { direction: "diagonal" });
 new ProximityEffect(el, { reducedMotion: "off" });
 // @ts-expect-error unknown pointerLeave
 new ProximityEffect(el, { pointerLeave: "keep" });
+// @ts-expect-error unknown easeBy
+new ProximityEffect(el, { easeBy: "second" });
 // @ts-expect-error touchDrag takes an element, not a selector
 new ProximityEffect(el, { touchDrag: "#stage" });
 // @ts-expect-error unknown parameter
@@ -71,6 +74,8 @@ pe.perspective = false;
 assert<number | null>(pe.perspective);
 pe.attack = 1;
 pe.decay = 1;
+pe.easeBy = "frame";
+assert<EaseBy>(pe.easeBy);
 pe.scaleEffect = 2;
 assert<number>(pe.scaleEffect);
 pe.offsetX = 1;

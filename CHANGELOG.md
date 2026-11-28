@@ -12,6 +12,11 @@ All notable changes to this project are documented here. The format is based on 
 - A `beforeupdate` event at the start of each frame the loop draws. Changes made in a listener, such as `updateStyle()` or `setCoords()`, show in that frame, so outside animation keeps in step with the effect.
 
 - `autoUpdate: false` (a parameter and property) stops the instance running its own animation loop, so a page with its own (a GSAP ticker, a game loop) can draw the frames by calling `update(time)`. A driven `update()` does everything the loop's frame does: it measures again after a resize or scroll, and dispatches `reflow`, `wake`, `beforeupdate`, `redraw` and `rest`. A resting driven effect dispatches `wake` as soon as something changes, so the driver can sleep on `rest` and start again on `wake`. `FPS` does nothing while it's off. With `autoUpdate` on, `update()` is unchanged.
+- `easeBy: "time"` (a parameter and property) makes easing take the same time on any screen. `attack` and `decay` are then the step for a 60 Hz frame, scaled by how long each frame took, so a 120 Hz screen, an `FPS` limit or a driver that draws less often all ease at the same speed as 60 Hz. The default, `"frame"`, keeps today's easing, once per drawn frame. At 60 Hz the two are the same. `"time"` becomes the default in 5.0.
+
+### Deprecated
+
+- `FPS`, to be removed in 5.0. For the same easing speed on every screen, use `easeBy: "time"`. To draw less often, or in step with other animation on the page, use `autoUpdate: false` and draw from your own loop. It still works, with no console warning.
 
 ### Fixed
 

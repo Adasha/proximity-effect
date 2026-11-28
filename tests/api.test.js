@@ -10,7 +10,7 @@ import ProximityEffect from "../src/ProximityEffect.js";
 
 const READ_WRITE = [
     "target", "nodes", "threshold", "runoff", "invert", "zIndex", "perspectiveOrigin", "perspective", "attack", "decay",
-    "offsetX", "offsetY", "jitter", "jitterX", "jitterY", "jitterMethod", "direction",
+    "easeBy", "offsetX", "offsetY", "jitter", "jitterX", "jitterY", "jitterMethod", "direction",
     "FPS", "autoUpdate", "tolerance", "reducedMotion", "scaleEffect", "pointerLeave", "touchDrag",
 ];
 

@@ -24,6 +24,9 @@ export type ReducedMotion = "rest" | "snap" | "ignore";
 /** What to do when a touch or pen lifts. */
 export type PointerLeave = "rest" | "hold";
 
+/** What attack and decay are measured by: each drawn frame, or each 60th of a second. */
+export type EaseBy = "frame" | "time";
+
 /** The names of the preset styles accepted by addStyle(). */
 export type PresetStyle =
     | "translateX" | "translateY" | "translateZ"
@@ -55,6 +58,8 @@ export interface ProximityEffectParams
     attack?: number | null;
     /** Easing rate (0 to 1) as the target moves away. Default 1 (no easing). */
     decay?: number | null;
+    /** What attack and decay are measured by: each drawn frame ("frame", so easing is faster on faster screens), or each 60th of a second ("time", the same on any screen). The two match at 60 Hz. Default "frame". */
+    easeBy?: EaseBy | null;
     /** Multiplies every pixel distance in the effect: threshold, runoff, offsets, jitter and px style values. Not perspective. Negative values become 0. Default 1. */
     scaleEffect?: number | null;
     /** Shifts every node's centre horizontally, in pixels; a positive value moves it left. Adds to each node's data-offsetx. Default 0. */
@@ -71,7 +76,10 @@ export interface ProximityEffectParams
     jitterMethod?: RandomMethod | null;
     /** How close (0 to 1) easing must get to its target before snapping to it. Default 0.0001. */
     tolerance?: number | null;
-    /** A frame rate limit, or a falsy value to follow the screen refresh. Does nothing while `autoUpdate` is off. Default null. */
+    /**
+     * A frame rate limit, or a falsy value to follow the screen refresh. Does nothing while `autoUpdate` is off. Default null.
+     * @deprecated Use `easeBy: "time"` for the same easing speed on every screen, or `autoUpdate: false` to set the frame rate yourself. Removed in 5.0.
+     */
     FPS?: number | false | null;
     /** Run the effect's own animation loop. False leaves it to outside code to call `update(time)` every frame. Default true. */
     autoUpdate?: boolean | null;
@@ -230,6 +238,9 @@ export default class ProximityEffect extends EventTarget
     set attack(value: number);
     get decay(): number;
     set decay(value: number);
+    /** What attack and decay are measured by. "time" eases at the same speed on any screen; "frame" (the default) is faster on faster screens. */
+    get easeBy(): EaseBy;
+    set easeBy(mode: EaseBy);
     get scaleEffect(): number;
     set scaleEffect(value: number);
     get offsetX(): number;
@@ -246,7 +257,9 @@ export default class ProximityEffect extends EventTarget
     set jitterMethod(method: RandomMethod);
     get direction(): Direction;
     set direction(direction: Direction);
+    /** @deprecated Use `easeBy = "time"` for the same easing speed on every screen, or `autoUpdate = false` to set the frame rate yourself. Removed in 5.0. */
     get FPS(): number | null;
+    /** @deprecated Use `easeBy = "time"` for the same easing speed on every screen, or `autoUpdate = false` to set the frame rate yourself. Removed in 5.0. */
     set FPS(value: number | false | null | undefined);
     /** Whether the effect runs its own animation loop. Turning it off cancels the pending frame; turning it on starts the loop again if the effect isn't resting. */
     get autoUpdate(): boolean;
