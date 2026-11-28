@@ -101,9 +101,12 @@ All read-write properties can also be set through the constructor's `params`. Se
 | --- | --- | --- | --- |
 | `attack` | Number | `1` | The easing rate as the tracked point gets nearer, from 0 to 1. 1 follows straight away, smaller values ease in more slowly, and 0 doesn't move at all. Values outside 0 to 1 are clamped. |
 | `decay` | Number | `1` | The same, as the tracked point moves away. A slow `decay` leaves a trail behind the pointer. |
+| `easeBy` | String | `"frame"` | What `attack` and `decay` are measured by: `"frame"` moves a node that fraction of the remaining way each drawn frame, and `"time"` moves it that fraction each 60th of a second, however often frames are drawn. |
 | `tolerance` | Number | `0.0001` | How close (0 to 1) an eased value must get to its target before it snaps there, letting the animation come to rest. Larger values settle sooner, with a bigger final step. Values outside 0 to 1 are clamped. |
 
-`attack` and `decay` apply once per drawn frame, so easing depends on the frame rate: it's about twice as fast on a 120 Hz screen as on a 60 Hz one, and slower with an `FPS` limit or a driver that draws less often.
+With `easeBy: "frame"`, the default, `attack` and `decay` apply once per drawn frame, so easing depends on the frame rate: it's about twice as fast on a 120 Hz screen as on a 60 Hz one, and slower with an `FPS` limit or a driver that draws less often.
+
+With `easeBy: "time"`, easing takes the same time on any screen, with any `FPS` and from any driver: a 120 Hz frame moves a node about half as far as a 60 Hz one, so after a second it's in the same place. At 60 Hz the two are the same, so an effect tuned there looks the same with either. A long pause in drawing counts as 100 ms at most, so a hitch or a tab coming back doesn't make the nodes jump, and the first frame after the effect wakes from rest counts as one 60 Hz frame. `"time"` becomes the default in 5.0.
 
 ### Offsets and jitter
 
@@ -134,7 +137,7 @@ new ResizeObserver(() => { myEffect.scaleEffect = container.clientWidth / 800; }
 
 | Property | Type | Default | Description |
 | --- | --- | --- | --- |
-| `FPS` | Number or `null` | `null` | A frame rate limit. `null`, `undefined`, `false` or 0 follows the screen's refresh rate. Frames can't be drawn faster than the screen refreshes. Does nothing while `autoUpdate` is off, since the driver sets the rate. |
+| `FPS` | Number or `null` | `null` | **Deprecated**, and removed in 5.0. A frame rate limit. `null`, `undefined`, `false` or 0 follows the screen's refresh rate. Frames can't be drawn faster than the screen refreshes. Does nothing while `autoUpdate` is off, since the driver sets the rate. For the same easing speed on every screen, use [`easeBy: "time"`](#easing) instead. To draw less often, or in step with other animation on the page, use [`autoUpdate: false`](#driving-the-effect-from-outside) and draw from your own loop. It still works in 4.x, with no warning. |
 | `autoUpdate` | Boolean | `true` | Whether the effect runs its own animation loop. `false` leaves it to your code to call [`update(time)`](#updatetime) every frame. Turning it off cancels the pending frame; turning it on starts the loop again if the effect isn't resting. See [Driving the effect from outside](#driving-the-effect-from-outside). |
 | `zIndex` | Boolean | `false` | Sets each node's `z-index` from its distance, so the nearest nodes sit on top. Turning it off gives the nodes their original `z-index` back. |
 | `perspectiveOrigin` | Boolean | `false` | Sets the nodes' parent's `perspective-origin` to the centre of the nodes at rest, so a `perspective` on the parent is viewed from the middle of the nodes rather than the middle of the parent. Useful when the parent is much bigger than the nodes, such as the page itself. It follows the nodes when they're measured again. The nodes must share a parent; if they don't, it logs a warning and sets nothing. Turning it off, or `destroy()`, gives the parent its original `perspective-origin` back. |
@@ -434,7 +437,7 @@ myLoop.add((time) => {
 Or just call `update()` every frame: a frame with nothing to do costs very little.
 
 - **With a `target`, keep calling `update()`.** Nothing reports a target element moving, so the effect checks it every frame, and rests while it's still. A driver that sleeps on `rest` won't see it move.
-- **`FPS` does nothing.** The driver sets the rate. Easing applies once per drawn frame, so it follows the driver's rate.
+- **`FPS` does nothing.** The driver sets the rate. With `easeBy: "frame"`, easing applies once per drawn frame, so it follows the driver's rate. With `easeBy: "time"`, it follows the `time` you pass, so easing takes the same time however often the driver draws.
 - **Hidden tabs are up to the driver.** The built-in loop stops while the tab is hidden; a driven effect draws whenever it's told to.
 - **`pause()`** still works: `update()` then draws once with no events, as it does with the loop, and `resume()` dispatches `wake` if anything changed meanwhile.
 - **Switching back** with `autoUpdate = true` starts the built-in loop again if the effect isn't resting.
@@ -452,7 +455,7 @@ Every argument and value is checked before anything changes, so a call that thro
 | Error | Thrown when |
 | --- | --- |
 | `TypeError` | A value is the wrong type: `nodes` isn't an Element or list of Elements, `params` isn't an object, a number or boolean property is set to something else, `target` isn't an Element, or a style or keyframe is malformed. |
-| `RangeError` | A value isn't allowed: `NaN` or `Infinity` (including `update(time)`), an empty node list, an unknown name for `direction`, `jitterMethod`, `reducedMotion`, `pointerLeave` or a preset, an unsafe custom style, a negative `FPS` or `perspective`, a node or index the instance doesn't have, or a feature that isn't supported yet (more than two keyframes, per-style parameters). |
+| `RangeError` | A value isn't allowed: `NaN` or `Infinity` (including `update(time)`), an empty node list, an unknown name for `direction`, `jitterMethod`, `reducedMotion`, `pointerLeave`, `easeBy` or a preset, an unsafe custom style, a negative `FPS` or `perspective`, a node or index the instance doesn't have, or a feature that isn't supported yet (more than two keyframes, per-style parameters). |
 | `Error` | Constructing without a DOM, or, after `destroy()`, calling `resume()`, `addStyle()`, `removeStyle()`, `updateStyle()` or `setCenterPoints()`, or setting `nodes`. |
 
 Numbers in range are clamped rather than rejected: a negative `threshold` becomes 0, and an `attack` above 1 becomes 1.

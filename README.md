@@ -142,6 +142,7 @@ Next, define the effect parameters in an object. All parameters are optional. Ev
 | `invert` | Boolean | Swaps near and far. Default is `false`. |
 | `direction` | String | Which distance to measure: `"both"` (straight-line distance), `"horizontal"` or `"vertical"`. Default is `"both"`. |
 | `attack` and `decay` | Number | How quickly styles change as the pointer approaches (`attack`) or moves away (`decay`), giving an effect of inertia. 1 is full speed, smaller values are slower, and 0 is no movement at all. Default is 1. |
+| `easeBy` | String | What `attack` and `decay` are measured by: `"frame"` (each drawn frame, so easing is faster on a 120 Hz screen than a 60 Hz one) or `"time"` (each 60th of a second, so easing takes the same time on any screen). Default is `"frame"`, and `"time"` becomes the default in 5.0. |
 | `tolerance` | Number | How close (0 to 1) an eased value must get to its target before it snaps there and the animation comes to rest. Larger values settle sooner, with a bigger final step. Default is 0.0001. |
 | `offsetX` and `offsetY` | Number | Shift every element's centre, in pixels. A positive `offsetX` moves it left, and a positive `offsetY` moves it up. Stacks with each element's `data-offsetx` and `data-offsety` attributes. Default is 0. |
 | `jitter`, `jitterX` and `jitterY` | Number | Moves each element's centre by a random amount, up to half this many pixels either way, so the effect's edge looks less regular. `jitter` affects both axes, while `jitterX` and `jitterY` affect only their own. All three stack. Default is 0. |
@@ -150,7 +151,7 @@ Next, define the effect parameters in an object. All parameters are optional. Ev
 | `target` | Element | An element to track instead of the pointer. Default is `null` (the pointer). |
 | `pointerLeave` | String | What to do when a touch or pen lifts: `"rest"` eases back to rest, and `"hold"` keeps the last point (on the same spot on the page) until the next touch. A mouse leaving the page always rests. Default is `"rest"`. |
 | `touchDrag` | Boolean or Element | Keeps a touch dragging over the effect for the effect instead of scrolling the page, by setting `touch-action: pinch-zoom`: `true` on each element, or on an element you pass (such as their container) so the gaps count too. Default is `false`. |
-| `FPS` | Number | A frame rate limit. `null`, `false` or 0 follows the screen's refresh rate. Default is `null`. |
+| `FPS` | Number | **Deprecated.** A frame rate limit. `null`, `false` or 0 follows the screen's refresh rate. Use `easeBy: "time"` for the same easing speed on every screen, or `autoUpdate: false` to set the frame rate from your own loop. Default is `null`. |
 | `autoUpdate` | Boolean | Whether the effect runs its own animation loop. Set it to `false` to draw the frames from your own loop with `update(time)`. Default is `true`. |
 | `zIndex` | Boolean | Sets each element's `z-index` from its distance, so the nearest sit on top. Default is `false`. |
 | `perspectiveOrigin` | Boolean | Sets the parent's `perspective-origin` to the centre of the elements, so a `perspective` on a big parent (such as the page) is viewed from the middle of the elements. The elements must share a parent. Default is `false`. |

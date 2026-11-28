@@ -2842,3 +2842,176 @@ describe("easing per frame", () =>
         expect(values).toEqual([0.5, 0.25, 0.125, 0.0625, 0.03125, 0.015625]);
     });
 });
+
+
+
+// easeBy "time" reads attack and decay as the step for a 60 Hz frame, scaled
+// by each frame's time step, so easing takes the same time on any screen.
+describe("easing by time", () =>
+{
+    // the eased value after each frame, with frames ms apart
+    async function easeAt(ms, count, params = {})
+    {
+        const pe = create(makeNode(50, 0), { attack: 0.5, decay: 0.25, easeBy: "time", ...params });
+        pe.addStyle("translateX", [0, 100]);
+        await settle();
+        step(ms);
+        pe.setCoords(50, 0);
+        const values = [];
+        for (let i=0; i<count; i++)
+        {
+            step(ms);
+            values.push(pe.valueFromIndex(0));
+        }
+        return values;
+    }
+
+    const closeTo = (values) => values.map(v => expect.closeTo(v, 10));
+
+    it("is off by default, and checks its value", () =>
+    {
+        const pe = create(makeNode(0, 0));
+        expect(pe.easeBy).toBe("frame");
+        pe.easeBy = "time";
+        expect(pe.easeBy).toBe("time");
+        expect(() => { pe.easeBy = "seconds"; }).toThrow(RangeError);
+        expect(pe.easeBy).toBe("time");
+        expect(() => new ProximityEffect(makeNode(0, 0), { easeBy: true })).toThrow(RangeError);
+        expect(create(makeNode(0, 0), { easeBy: null }).easeBy).toBe("frame");
+    });
+
+    it("is the same as easing by frame at 60 Hz", async () =>
+    {
+        expect(await easeAt(1000/60, 4)).toEqual(closeTo([0.5, 0.25, 0.125, 0.0625]));
+    });
+
+    it("matches over the same time at 60 Hz and 120 Hz", async () =>
+    {
+        // each 120 Hz frame is half a 60 Hz one
+        const at60  = await easeAt(1000/60, 4),
+              at120 = await easeAt(1000/120, 8);
+        expect([at120[1], at120[3], at120[5], at120[7]]).toEqual(closeTo(at60));
+        expect(at120[0]).toBeCloseTo(Math.SQRT1_2, 10);
+    });
+
+    it("eases at the same speed with an FPS limit", async () =>
+    {
+        // every other 60 Hz frame is drawn, as two 60 Hz frames' worth, so it
+        // ends up where 60 Hz would
+        const values = await easeAt(1000/60, 5, { FPS: 30 });
+        expect(values).toEqual(closeTo([1, 0.25, 0.25, 0.0625, 0.0625]));
+    });
+
+    it("moves away by decay over time", async () =>
+    {
+        const pe = create(makeNode(50, 0), { attack: 1, decay: 0.25, easeBy: "time" });
+        pe.addStyle("translateX", [0, 100]);
+        pe.setCoords(50, 0);
+        await settle();
+        step();
+        expect(pe.valueFromIndex(0)).toBe(0);
+        pe.clearCoords();
+        // two 120 Hz frames move as far as one 60 Hz frame
+        step(1000/120);
+        step(1000/120);
+        expect(pe.valueFromIndex(0)).toBeCloseTo(0.25, 10);
+        step(1000/120);
+        step(1000/120);
+        expect(pe.valueFromIndex(0)).toBeCloseTo(1 - 0.75**2, 10);
+    });
+
+    it("keeps invert symmetrical", async () =>
+    {
+        const plain    = await easeAt(1000/120, 3),
+              inverted = await easeAt(1000/120, 3, { invert: true });
+        expect(inverted).toEqual(closeTo(plain.map(v => 1-v)));
+    });
+
+    it("doesn't jump after a long gap or a hitch", async () =>
+    {
+        const pe = create(makeNode(50, 0), { attack: 0.5, easeBy: "time" });
+        pe.addStyle("translateX", [0, 100]);
+        await settle();
+        step();
+        step();
+        expect(pe.resting).toBe(true);
+        step(5000);
+        pe.setCoords(50, 0);
+        // the waking frame after resting for seconds is one 60 Hz frame
+        step(5000);
+        expect(pe.valueFromIndex(0)).toBeCloseTo(0.5, 10);
+        // a hitch counts as 100ms at most: six 60 Hz frames
+        step(500);
+        expect(pe.valueFromIndex(0)).toBeCloseTo(0.5 * 0.5**6, 10);
+    });
+
+    it("follows a driver's clock", async () =>
+    {
+        const pe = create(makeNode(50, 0), { attack: 0.5, easeBy: "time", autoUpdate: false });
+        pe.addStyle("translateX", [0, 100]);
+        await settle();
+        pe.update(0);
+        pe.update(1);
+        expect(pe.resting).toBe(true);
+        pe.setCoords(50, 0);
+        const values = [];
+        // waking frame, two 60 Hz frames at once, and a hitch
+        for (const time of [1000, 1000 + 2000/60, 5000])
+        {
+            pe.update(time);
+            values.push(pe.valueFromIndex(0));
+        }
+        expect(values).toEqual(closeTo([0.5, 0.125, 0.125 * 0.5**6]));
+    });
+
+    it("still moves, and doesn't rest, on a frame drawn twice at the same time", async () =>
+    {
+        const pe = create(makeNode(50, 0), { attack: 0.5, easeBy: "time", autoUpdate: false });
+        pe.addStyle("translateX", [0, 100]);
+        await settle();
+        pe.update(0);
+        const rest = vi.fn();
+        pe.addEventListener("rest", rest);
+        pe.setCoords(50, 0);
+        pe.update(100);
+        const woken = pe.valueFromIndex(0);
+        pe.update(100);
+        expect(pe.valueFromIndex(0)).toBeLessThan(woken);
+        expect(pe.resting).toBe(false);
+        expect(rest).not.toHaveBeenCalled();
+    });
+
+    it("leaves attack 1 and 0 as they are", async () =>
+    {
+        expect(await easeAt(1000/120, 2, { attack: 1 })).toEqual([0, 0]);
+        expect(await easeAt(1000/120, 2, { attack: 0 })).toEqual([1, 1]);
+    });
+
+    it("starts primeDistances from the far value and eases in", async () =>
+    {
+        const el = makeNode(0, 0);
+        const pe = create(el, { attack: 0.5, easeBy: "time", primeDistances: true });
+        pe.addStyle("translateX", [0, 100]);
+        await settle();
+        movePointer(0, 0);
+        step(1000/60);
+        expect(translateOf(el)).toBeCloseTo(50, 8);
+        step(1000/60);
+        expect(translateOf(el)).toBeCloseTo(25, 8);
+    });
+
+    it("doesn't ease with reduced motion 'snap'", async () =>
+    {
+        fakeMotionQuery(true);
+        const el = makeNode(0, 0);
+        const pe = create(el, { attack: 0.1, decay: 0.1, easeBy: "time", reducedMotion: "snap", primeDistances: true });
+        pe.addStyle("translateX", [0, 100]);
+        await settle();
+        movePointer(50, 0);
+        step(1000/120);
+        expect(translateOf(el)).toBe(50);
+        movePointer(0, 0);
+        step(1000/120);
+        expect(translateOf(el)).toBe(0);
+    });
+});

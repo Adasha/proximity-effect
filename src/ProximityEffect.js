@@ -84,6 +84,7 @@ export default class ProximityEffect extends EventTarget
     #VALID_DIRECTIONS       = new Set(["both", "horizontal", "vertical"]);
     #VALID_REDUCED_MOTION   = new Set(["rest", "snap", "ignore"]);
     #VALID_POINTER_LEAVE    = new Set(["rest", "hold"]);
+    #VALID_EASE_BY          = new Set(["frame", "time"]);
     #DEFAULT_DIRECTION      = "both";
     #DEFAULT_TOLERANCE      = 0.0001;
     #DEFAULT_RUNOFF         = 100;
@@ -93,6 +94,9 @@ export default class ProximityEffect extends EventTarget
     #NOMINAL_FRAME          = 1000/60;
     // the longest time step a frame can take, so a hitch or a returning tab doesn't jump
     #MAX_FRAME              = 100;
+    // the shortest time step easing by time uses, so a frame drawn twice at the
+    // same time still moves, and the effect doesn't rest before it arrives
+    #MIN_FRAME              = 1;
 
 
     #globalParams = {};
@@ -170,6 +174,7 @@ export default class ProximityEffect extends EventTarget
      * @param {string}  [params.direction="both"] - The effect direction, one of "both", "horizontal" or "vertical".
      * @param {number}  [params.attack=1] - The easing rate (0 to 1) as the target approaches. 1 is no easing.
      * @param {number}  [params.decay=1] - The easing rate (0 to 1) as the target moves away. 1 is no easing.
+     * @param {string}  [params.easeBy="frame"] - What attack and decay are measured by: "frame" (each drawn frame, so easing is faster on faster screens) or "time" (each 60th of a second, the same on any screen).
      * @param {number}  [params.scaleEffect=1] - A multiplier for every pixel distance in the effect: threshold, runoff, offsets, jitter and px style values. Negative values become 0.
      * @param {number}  [params.offsetX=0] - The global horizontal offset, in pixels. A positive value moves each node's centre left.
      * @param {number}  [params.offsetY=0] - The global vertical offset, in pixels. A positive value moves each node's centre up.
@@ -178,7 +183,7 @@ export default class ProximityEffect extends EventTarget
      * @param {number}  [params.jitterY=0] - The effect jitter for the Y axis only, in pixels.
      * @param {string}  [params.jitterMethod="uniform"] - The random method for generating jitter values, "uniform" or "normal" ("gaussian" is an alias).
      * @param {number}  [params.tolerance=0.0001] - How close (0 to 1) eased distances must get to their target before snapping to it.
-     * @param {number|null|false} [params.FPS] - A frame rate limit, or null, false or 0 to follow the screen refresh. Does nothing while autoUpdate is off.
+     * @param {number|null|false} [params.FPS] - Deprecated: use easeBy "time" for the same easing speed on every screen, or autoUpdate false to set the frame rate. A frame rate limit, or null, false or 0 to follow the screen refresh. Does nothing while autoUpdate is off.
      * @param {boolean} [params.autoUpdate=true] - Run the effect's own animation loop. Set to false to drive it from outside by calling update(time) every frame.
      * @param {Element} [params.target] - An element to track instead of the pointer.
      * @param {boolean} [params.primeDistances=false] - Prime the initial distances to create a transition on load. Only available through params argument in constructor.
@@ -224,6 +229,7 @@ export default class ProximityEffect extends EventTarget
         this.runoff       = param("runoff", this.#DEFAULT_RUNOFF);
         this.attack       = param("attack", 1);
         this.decay        = param("decay", 1);
+        this.easeBy       = param("easeBy", "frame");
         this.tolerance    = param("tolerance", this.#DEFAULT_TOLERANCE);
         this.invert       = param("invert", false);
         this.zIndex       = param("zIndex", false);
@@ -812,6 +818,7 @@ export default class ProximityEffect extends EventTarget
 
     /**
      * Get the frame rate limit.
+     * @deprecated Use easeBy "time" for the same easing speed on every screen, or autoUpdate false to set the frame rate. Removed in 5.0.
      * @return {number|null} The frame rate, or null to follow the screen refresh.
      */
     get FPS()
@@ -821,6 +828,7 @@ export default class ProximityEffect extends EventTarget
 
     /**
      * Set the frame rate limit.
+     * @deprecated Use easeBy "time" for the same easing speed on every screen, or autoUpdate false to set the frame rate. Removed in 5.0.
      * @param {number|null|undefined|false} num - A positive frame rate, or null, undefined, false or 0 to follow the screen refresh.
      * @throws {TypeError} If the value is any other non-number (including "").
      * @throws {RangeError} If the value is negative, NaN or infinite.
@@ -942,6 +950,35 @@ export default class ProximityEffect extends EventTarget
     get motionReduced()
     {
         return this.#prefersReducedMotion && this.reducedMotion!=="ignore";
+    }
+
+
+
+    /**
+     * Get what attack and decay are measured by.
+     * @return {string} "frame" or "time".
+     */
+    get easeBy()
+    {
+        return this.#globalParams.easeBy;
+    }
+
+    /**
+     * Set what attack and decay are measured by. "frame" moves a node that
+     * fraction of the way each drawn frame, so easing is faster on a faster
+     * screen. "time" moves it that fraction each 60th of a second, so easing
+     * takes the same time on any screen, with any FPS, or from any driver.
+     * The two are the same at 60 Hz.
+     * @param {string} mode - "frame" or "time".
+     * @throws {RangeError} If the mode is not one of those.
+     */
+    set easeBy(mode)
+    {
+        if (!this.#VALID_EASE_BY.has(mode))
+        {
+            throw new RangeError(`ProximityEffect: '${String(mode)}' is not a valid easeBy. Use "frame" or "time".`);
+        }
+        this.#globalParams.easeBy = mode;
     }
 
 
@@ -2704,7 +2741,7 @@ export default class ProximityEffect extends EventTarget
 
 
     // Work out each node's distance from the target, ease it and write its
-    // styles. dt is the frame's time step in ms (unused until easing is timed).
+    // styles. dt is the frame's time step in ms, for easing by time.
     #draw(dt)
     {
         // the layout reads (page scroll, a target's position) happen before any
@@ -2791,13 +2828,24 @@ export default class ProximityEffect extends EventTarget
 
 
     // This frame's easing step for each direction: the fraction of the
-    // remaining way a node moves. Per drawn frame for now, so dt isn't used;
-    // reduced motion doesn't ease at all.
-    #rates(dt) // eslint-disable-line no-unused-vars
+    // remaining way a node moves. By frame, it's the rate itself. By time, the
+    // rate is the step for a 60 Hz frame, and the part left to go shrinks by
+    // (1-rate) every 60th of a second, so a frame of dt ms keeps
+    // (1-rate)**(dt/nominal) of it. 1 and 0 stay 1 and 0. Reduced motion
+    // doesn't ease at all.
+    #rates(dt)
     {
-        return this.motionReduced
-            ? { attack: 1, decay: 1 }
-            : { attack: this.#globalParams.attack, decay: this.#globalParams.decay };
+        if (this.motionReduced)
+        {
+            return { attack: 1, decay: 1 };
+        }
+        const { attack, decay, easeBy } = this.#globalParams;
+        if (easeBy==="frame")
+        {
+            return { attack, decay };
+        }
+        const frames = Math.max(dt, this.#MIN_FRAME) / this.#NOMINAL_FRAME;
+        return { attack: 1 - (1-attack)**frames, decay: 1 - (1-decay)**frames };
     }
 
 
