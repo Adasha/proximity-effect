@@ -11,12 +11,13 @@ As with 4.1, each stage is its own PR into a `release/4.2` branch, with its own 
 | 3 | Read a node's eased value cheaply | API | none | S |
 | 4 | CSS custom property output (`--name`) | Fix + API | none | S |
 | 5 | Drive the effect from outside: `autoUpdate: false` and `update(time)` | API | 2 | M |
-| 6 | Several instances on the same node | Fix | 1 | M–L |
-| 7 | One shared scheduler for every instance on a page (stretch) | Fix (perf) | 2, 5, 6 | M–L |
-| 8 | Look again at the two layout known issues | Fix | none | S each |
-| 9 | Release: docs, types, demos, changelog | | 1–8 | S |
+| 6 | Easing that doesn't depend on frame rate (opt-in), and deprecate `FPS` | API | 5 | S |
+| 7 | Several instances on the same node | Fix | 1 | M–L |
+| 8 | One shared scheduler for every instance on a page (stretch) | Fix (perf) | 2, 5, 7 | M–L |
+| 9 | Look again at the two layout known issues | Fix | none | S each |
+| 10 | Release: docs, types, demos, changelog | | 1–9 | S |
 
-Stages 1 to 4 are small and independent, so they can go in any order or side by side. Stage 7 is the one that can slip to 4.3 without blocking anything else.
+Stages 1 to 4 are small and independent, so they can go in any order or side by side. Stages 6 and 8 are the ones that can slip to 4.3 without blocking anything else.
 
 ## Stage 1: give back only what was written
 
@@ -24,7 +25,7 @@ Stages 1 to 4 are small and independent, so they can go in any order or side by 
 
 **Change:** put back, property by property, only the properties the instance has written (its style groups' rules, plus `z-index`, `touch-action`, and `perspective-origin` on the parent), using the per-rule originals that [#originalValue()](../src/ProximityEffect.js#L2183) already keeps. Remove the `style` attribute only if the node had none *and* it's empty afterwards. A property the page and the instance both write (such as `transform`) still goes back to its original: document that.
 
-**Why first:** stage 6 needs `destroy()` to give back one instance's part and leave the others' alone.
+**Why first:** stage 7 needs `destroy()` to give back one instance's part and leave the others' alone.
 
 **Tests:** an inline style set after construction survives `destroy()` and being dropped from `nodes`; a node with no `style` attribute is left with none; a property the instance wrote goes back to its original.
 
@@ -56,20 +57,84 @@ Custom properties don't take part in measuring (they're paint-only unless the pa
 
 ## Stage 5: driving it from outside
 
-`autoUpdate: false` (constructor param and setter) stops the instance running its own rAF loop, and `update(time)` draws a frame at a given time, for GSAP tickers, game loops or the page's own scheduler. Easing needs the time step, so `update(time)` uses it the way the loop uses rAF's timestamp. Decide:
+**What it's for.** Each instance runs its own `requestAnimationFrame` loop. Pages that already have a loop (a GSAP ticker, a game loop, a scheduler that keeps several things in step) want to say "draw now" themselves, so the effect's frames line up with everything else and nothing runs twice. `autoUpdate: false` (constructor param and setter) stops the instance running its own loop, and `update(time)` draws a frame for it.
 
-- whether `update()` dispatches `redraw` (and `beforeupdate`) when the instance isn't driving itself. Probably yes when `autoUpdate` is off, so listeners don't care who drives it.
-- how it meets `pause()`, `FPS` and sleep: with `autoUpdate` off, `FPS` does nothing, `resting` still reports, and `wake` tells the driver it has work to do.
+**How a frame works today.** The loop only runs while something is changing, and stops with `rest` when a frame changes nothing. Each loop frame ([#frame()](../src/ProximityEffect.js#L1637)) does more than draw:
 
-## Stage 6: several instances on the same node
+1. checks the `FPS` limit, and skips the frame if it's too soon;
+2. remeasures nodes if a resize or scroll asked for it (and may dispatch `reflow`);
+3. skips drawing if the only reason for the frame was a `target` that hasn't moved;
+4. dispatches `wake` (if it was resting), then `beforeupdate`;
+5. draws;
+6. dispatches `redraw`, then `rest` if nothing changed.
+
+The public `update()` is only step 5: no measuring, no events, no change to `resting`. Its documented use is drawing while paused.
+
+**Where the first draft didn't hold.**
+
+- **"Easing needs the time step." It doesn't, today.** `attack` and `decay` move a node a fixed fraction of the way *per drawn frame* ([update()](../src/ProximityEffect.js#L2529)). The rAF timestamp is only used for `FPS`. So with `FPS` doing nothing in driven mode (proposed below), `time` would do nothing at all, until stage 6 gives it a real job.
+- **`update()` would mean two things.** A driven frame has to do steps 1 to 6, or a driven instance never remeasures after a resize and never dispatches `rest`. Today's `update()` only draws.
+- **`wake` can't tell the driver it has work to do as things stand.** It's dispatched *inside* a frame (step 4). A driver that stops calling `update()` on `rest` never runs another frame, so it never hears `wake`.
+- **`pause()` wasn't worked out.** "Call `update()` while paused" is the documented way to draw a paused effect. A driver calling it every frame would either keep a paused effect animating or, if paused instances ignored it, break that documented use.
+- **A driver that sleeps on `rest` misses a moving `target`.** The instance rests while it follows a still `target`, because it keeps checking it every frame itself. Nothing reports a target moving, so a sleeping driver misses it.
+
+**Decided:**
+
+- With `autoUpdate` off, `update(time)` runs the whole frame (steps 1 to 6), so listeners don't care who drives it. With it on, `update()` keeps today's behaviour. `time` defaults to `performance.now()`.
+- `FPS` does nothing while `autoUpdate` is off: the driver sets the rate. The `FPS` check stays in `#frame()` only, and nothing new depends on it, since stage 6 deprecates it.
+- With `autoUpdate` off, a resting instance dispatches `wake` as soon as something changes (pointer, setter, resize), deferred to a microtask so it never fires from inside a setter, so the driver can sleep on `rest` and start again on `wake`.
+- While paused, `update()` draws once with no events, in both modes, as it does today.
+- Document: with a `target`, keep calling `update()`. Turning `autoUpdate` on restarts the loop if the effect isn't resting, and turning it off cancels the pending frame. `update(time)` before `ready` does nothing. The driver decides what happens while the tab is hidden.
+
+**Groundwork for stage 6** (no change in behaviour):
+
+- **A real time step.** `#frame()` and a driven `update(time)` work out `dt`, the ms since the last drawn frame *of the same awake run*. The frame that wakes the loop counts as one nominal frame (1000/60 ms), since the gap since the last rest can be seconds. `dt` is capped (about 100 ms), so a hitch or a returning tab doesn't jump. A plain `update()` with no clock also counts as one nominal frame. Today's `#lastFrameTime` is kept across rests and is only for `FPS`, so it can't be reused as it is.
+- **One easing step.** Move the easing into a private `#ease(last, target, rate, dt)`, which ignores `dt` for now. Stage 6 changes only this function. It has the same shape as the "pluggable step function `(last, target, dt) => next`" and spring ideas below, and 4.3's per-style channels would call it too.
+- **Rates worked out once per frame,** not per node: a small per-frame table for the attack and decay factors, ready for stage 6's powers.
+- **Tests that pin today's easing:** drive the loop with fake rAF timestamps at 60 Hz and 120 Hz and record the eased values, so the groundwork provably changes nothing, and stage 6 has a 120 Hz case to check against.
+- **Docs:** one line in API.md saying `attack` and `decay` apply per drawn frame, so they depend on the screen's refresh rate and `FPS`. That's true and undocumented now, and it makes stage 6 easier to explain.
+
+## Stage 6: easing that doesn't depend on frame rate
+
+**The problem.** A node moves `rate` of the remaining way each drawn frame (`d = last + (target - last) * rate`). On a 120 Hz screen that's twice as many steps a second as on 60 Hz, so the same effect eases about twice as fast. On 144 Hz it's faster still, and `FPS: 30` halves it.
+
+**The fix.** Read `rate` as "the fraction per frame at 60 Hz", and scale it by the time that has passed:
+
+```js
+const keep = (1 - rate) ** (dt / (1000/60));   // dt from stage 5
+d = target + (last - target) * keep;
+```
+
+- At 60 Hz, `dt / (1000/60)` is 1, so it's the same as today.
+- At 120 Hz, `decay: 0.1` keeps `0.9 ** 0.5 ≈ 0.949` a frame instead of `0.9`, so after a second the node is where it would be at 60 Hz.
+- `rate: 1` gives `keep = 0` (straight to the target), and `rate: 0` gives `keep = 1` (no movement), as now.
+- `tolerance` snapping, reduced motion (no easing) and the `invert` symmetry (inverted easing is `1 -` uninverted easing) all hold, since the formula has the same shape.
+- Cost: `keep` depends only on `dt` and the rate, so it's two `**` per frame (attack and decay), not one per node.
+- `FPS` then changes how smooth an effect looks, not how fast it eases.
+
+**Opt-in for 4.x.** It changes what existing effects look like on anything but a 60 Hz screen, and with `FPS` set: effects tuned on 120 Hz screens slow down, and `FPS`-limited ones speed up. So it's a new param, default off, with the default flipping in 5.0. Name to decide: something like `easeBy: "frame" | "time"`. Avoid plain `easing`, which the falloff curve idea below would want for CSS easing strings.
+
+**Deprecate `FPS`.** Time-based easing makes it redundant:
+
+- **Evening out refresh rates.** It only caps the rate, so it never did this well: on a 144 Hz screen `FPS: 60` draws every third frame, 48 fps, and easing still runs at a different speed. The new param does this job properly.
+- **Cutting cost, matching other page elements, or a deliberately choppy look.** Real, but niche, and `autoUpdate: false` with the page's own driver covers all three, better: the driver knows the page's real clock, whereas `FPS` guesses from rAF timestamps.
+- **What it costs to keep.** A 1 ms tolerance hack in the loop, a `#lastFrameTime` that can't double as the easing `dt`, a question in every scheduling design (stage 5, stage 8), and easing speed that depends on the cap. No demo uses it.
+
+It can't go before 5.0 (no breaking changes in 4.x), and it can't be deprecated before this stage ships, since until then it's the only built-in way to rein in fast easing on high-refresh screens. So, in this stage: mark `FPS` deprecated in API.md, the README and the `.d.ts` (`@deprecated`), pointing to the new param for even easing across screens and to `autoUpdate: false` for capping or syncing the frame rate. It keeps working, with no console warning. If this stage slips to 4.3, the deprecation goes with it.
+
+**Tests:** the 60 Hz and 120 Hz cases from stage 5 match over the same time with the param on and still differ with it off; a long gap after `rest` doesn't jump; a capped hitch doesn't jump; `primeDistances` and reduced motion are unaffected.
+
+**Size:** about 20 lines plus tests and docs, once stage 5's groundwork is in. If it slips, it moves to 4.3 without blocking anything.
+
+## Stage 7: several instances on the same node
 
 The bug in [section 1](#1-several-instances-on-the-same-node-a-bug-before-an-optimisation) below: writes clobber each other's `transform` and `filter`, and each instance measures the node with the other's output on it. Fix it with the module-level registry described there. Add a known issue for anything left over, such as `perspective` and `zIndex`.
 
-## Stage 7: one scheduler for every instance (stretch)
+## Stage 8: one scheduler for every instance (stretch)
 
-[Section 2](#2-a-shared-scheduler-for-all-instances-on-a-page) below. It fixes the forced layout per instance per frame when instances use a `target`, and uses stage 6's registry. With it, stage 5's outside driver can drive the shared scheduler instead of each instance. Measure first with a multi-instance `npm run bench` case. If the gain is small, move it to 4.3.
+[Section 2](#2-a-shared-scheduler-for-all-instances-on-a-page) below. It fixes the forced layout per instance per frame when instances use a `target`, and uses stage 7's registry. With it, stage 5's outside driver can drive the shared scheduler instead of each instance. Measure first with a multi-instance `npm run bench` case. If the gain is small, move it to 4.3.
 
-## Stage 8: the two layout known issues
+## Stage 9: the two layout known issues
 
 - **Size change made elsewhere in the same frame** ([README.md:342](../README.md#L342)). Find out why the `ResizeObserver` misses it (probably the instance's own measuring pass hides it), and fix it if that's cheap. Otherwise keep it listed.
 - **`position: fixed` inside a filtered node** ([README.md:341](../README.md#L341)). That's how browsers place fixed elements inside a filter. See whether taking `filter` off while measuring fixes it without adding a layout. If not, keep it listed with the workaround.
@@ -77,9 +142,18 @@ The bug in [section 1](#1-several-instances-on-the-same-node-a-bug-before-an-opt
 ## Moved to 4.3
 
 - Multi-value CSS properties such as colours (#13). Stage 4 covers colours through CSS until then.
-- `steps` (posterise), and per-style parameters (#14). The design notes below stay for 4.3. Stages 3 and 6 are designed with them in mind.
+- `steps` (posterise), and per-style parameters (#14). The design notes below stay for 4.3. Stages 3 and 7 are designed with them in mind.
 - Reading a missing keyframe from the element's own style (#12).
+- If stage 6 slips: time-based easing and the `FPS` deprecation, together.
 - From the further ideas below: pointer velocity, falloff curve, distance metric, several points, spring easing, pluggable outputs, pausing when off-screen, and a Web Animations scrub mode. Points without DOM nodes is probably 5.0.
+
+## Kept for 5.0
+
+Breaking changes this plan sets up, to do together in 5.0 under one migration note ("the loop follows real time"):
+
+- Time-based easing becomes the default (stage 6's param flips), so effects ease at the same speed on every screen. Effects tuned on high-refresh screens will ease more slowly.
+- `FPS` is removed (deprecated in stage 6). Use `autoUpdate: false` and drive `update(time)` to cap or sync the frame rate.
+- Points without DOM nodes, if it comes.
 
 ## Design notes
 
@@ -184,7 +258,7 @@ No API change. Each instance has its own rAF loop ([#start()](../src/ProximityEf
 
 - One loop does every awake instance's reads (scroll, target rects, measurements), then every instance's writes.
 - Shared listeners, `ResizeObserver` and `matchMedia`. Each instance registers with the scheduler and leaves it on `destroy()`.
-- Keep each instance's own sleep/wake: the shared loop runs only while some instance is awake. `FPS` per instance becomes "skip ticks".
+- Keep each instance's own sleep/wake: the shared loop runs only while some instance is awake. `FPS` is deprecated (stage 6) and goes in 5.0, so until then a simple per-instance check is enough: don't design around it.
 - Measure with several instances and with one, using `npm run bench` with an extra multi-instance case.
 
 ### 3. Hooks for outside code
