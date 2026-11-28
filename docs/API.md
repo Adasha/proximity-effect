@@ -11,6 +11,7 @@ v4.1.0. For installation and a quick start, see the [README](../README.md).
 - [Styles](#styles)
 - [Node data](#node-data)
 - [Events](#events)
+- [Driving the effect from outside](#driving-the-effect-from-outside)
 - [HTML attributes](#html-attributes)
 - [Errors](#errors)
 - [TypeScript](#typescript)
@@ -46,7 +47,7 @@ The tracked point is, in order of priority:
 
 With nothing to track (before the pointer first moves, or after it leaves the page), every node rests as though the point were infinitely far away: at its far value, or its near value with `invert`.
 
-The animation loop only runs while something is changing. It wakes on pointer movement, scrolling, resizing and any property or method that changes the output, and stops again once every node has settled. It also stops while the tab is hidden.
+The animation loop only runs while something is changing. It wakes on pointer movement, scrolling, resizing and any property or method that changes the output, and stops again once every node has settled. It also stops while the tab is hidden. A page with its own animation loop can turn it off with `autoUpdate: false` and draw the frames itself: see [Driving the effect from outside](#driving-the-effect-from-outside).
 
 ## Constructor
 
@@ -102,6 +103,8 @@ All read-write properties can also be set through the constructor's `params`. Se
 | `decay` | Number | `1` | The same, as the tracked point moves away. A slow `decay` leaves a trail behind the pointer. |
 | `tolerance` | Number | `0.0001` | How close (0 to 1) an eased value must get to its target before it snaps there, letting the animation come to rest. Larger values settle sooner, with a bigger final step. Values outside 0 to 1 are clamped. |
 
+`attack` and `decay` apply once per drawn frame, so easing depends on the frame rate: it's about twice as fast on a 120 Hz screen as on a 60 Hz one, and slower with an `FPS` limit or a driver that draws less often.
+
 ### Offsets and jitter
 
 | Property | Type | Default | Description |
@@ -131,7 +134,8 @@ new ResizeObserver(() => { myEffect.scaleEffect = container.clientWidth / 800; }
 
 | Property | Type | Default | Description |
 | --- | --- | --- | --- |
-| `FPS` | Number or `null` | `null` | A frame rate limit. `null`, `undefined`, `false` or 0 follows the screen's refresh rate. Frames can't be drawn faster than the screen refreshes. |
+| `FPS` | Number or `null` | `null` | A frame rate limit. `null`, `undefined`, `false` or 0 follows the screen's refresh rate. Frames can't be drawn faster than the screen refreshes. Does nothing while `autoUpdate` is off, since the driver sets the rate. |
+| `autoUpdate` | Boolean | `true` | Whether the effect runs its own animation loop. `false` leaves it to your code to call [`update(time)`](#updatetime) every frame. Turning it off cancels the pending frame; turning it on starts the loop again if the effect isn't resting. See [Driving the effect from outside](#driving-the-effect-from-outside). |
 | `zIndex` | Boolean | `false` | Sets each node's `z-index` from its distance, so the nearest nodes sit on top. Turning it off gives the nodes their original `z-index` back. |
 | `perspectiveOrigin` | Boolean | `false` | Sets the nodes' parent's `perspective-origin` to the centre of the nodes at rest, so a `perspective` on the parent is viewed from the middle of the nodes rather than the middle of the parent. Useful when the parent is much bigger than the nodes, such as the page itself. It follows the nodes when they're measured again. The nodes must share a parent; if they don't, it logs a warning and sets nothing. Turning it off, or `destroy()`, gives the parent its original `perspective-origin` back. |
 | `perspective` | Number or `null` | `null` | A perspective distance in pixels, put at the front of each node's transform as `perspective()`. A `perspective` on the parent is viewed from the parent's `perspective-origin`, so 3D transforms on nodes far from it are seen at an angle; this views every node from the centre of its own box at rest instead, wherever it sits on the page. Use it instead of a perspective on the parent, not as well, or the two stack. It does nothing without a transform style, and moves with `transform-origin` if you change that. `null`, `undefined`, `false` or 0 turns it off. |
@@ -217,9 +221,14 @@ Restarts a paused animation. Throws an `Error` if the instance has been destroye
 
 Stops the effect for good: removes every event listener and observer, stops the animation loop, and gives each node back its original inline value for each property the effect set (the animated properties, plus `z-index` and `touch-action` if it set them). Other inline styles are left alone, including any your own code set since the instance was created. A property that both your code and the effect set, such as `transform`, goes back to the value it had when the instance was created. A node that had no `style` attribute is left with none, unless your own code has given it inline styles since. Safe to call more than once. Afterwards, anything that would touch the nodes again (`nodes`, `addStyle()`, `removeStyle()`, `updateStyle()`, `setCenterPoints()`, `resume()`) throws an `Error`.
 
-#### `update()`
+#### `update([time])`
 
-Draws one frame now. The animation loop calls this by itself, so it's only needed to draw while paused, or to draw straight away. It doesn't dispatch `redraw` or any other event, doesn't change `resting`, and does nothing once the instance is destroyed.
+Draws a frame now. What else it does depends on `autoUpdate`:
+
+- **On** (the default): it only draws. The animation loop calls it by itself, so it's only needed to draw while paused, or to draw straight away. It doesn't measure the nodes again, doesn't dispatch `redraw` or any other event, and doesn't change `resting`. `time` isn't used.
+- **Off**: it runs the whole frame the loop would have run: measuring the nodes again if a scroll or resize asked for it, and dispatching `reflow`, `wake`, `beforeupdate`, `redraw` and `rest` as the loop does, so listeners don't need to know who drives it. `time` is the frame's time in milliseconds, on the same clock as `performance.now()` and `requestAnimationFrame` timestamps, and defaults to `performance.now()`. It does nothing before `ready`.
+
+While paused, it draws once with no events, in both modes. It does nothing once the instance is destroyed. Throws a `TypeError` or `RangeError` if `time` is given and isn't a finite number.
 
 #### `setCenterPoints()`
 
@@ -388,11 +397,11 @@ myEffect.addEventListener("ready", () => console.log("Ready"));
 | Event | Dispatched when |
 | --- | --- |
 | `ready` | The instance has measured its nodes and started listening, once the document has loaded. Always dispatched asynchronously, so a listener added straight after the constructor hears it. |
-| `beforeupdate` | The animation loop is about to draw a frame, before it works out the nodes' distances. Changes made in a listener, such as `updateStyle()` or `setCoords()`, show in that frame, so code with its own animation (wind, say) can keep in step with the effect. It comes with every `redraw`, so an idle effect dispatches neither. A listener can't keep a resting effect running by itself: to draw again, change something or call `update()`. |
-| `redraw` | The animation loop has drawn a frame. Since the loop stops when nothing is changing, an idle effect dispatches nothing. Calling `update()` yourself doesn't dispatch it. |
+| `beforeupdate` | A frame is about to be drawn, before it works out the nodes' distances. Changes made in a listener, such as `updateStyle()` or `setCoords()`, show in that frame, so code with its own animation (wind, say) can keep in step with the effect. It comes with every `redraw`, so an idle effect dispatches neither. A listener can't keep a resting effect running by itself: to draw again, change something or call `update()`. |
+| `redraw` | A frame has been drawn. Since the loop stops when nothing is changing, an idle effect dispatches nothing. Calling `update()` yourself doesn't dispatch it, unless `autoUpdate` is off. |
 | `reflow` | Measuring the nodes again found that at least one had moved (after a resize, a container scroll, a change of nodes, and so on). Dispatched before that frame is drawn. |
 | `rest` | The nodes have settled: the loop drew a frame that changed nothing, and nothing is waiting to be drawn. Dispatched after that frame's `redraw`. A followed `target` is still checked every frame, but the effect rests while the target stays still. |
-| `wake` | The loop is drawing again after `rest`, because something changed (the pointer, a setter, a resize). Dispatched before that frame's `beforeupdate`. If the change turns out to move nothing, `rest` follows in the same frame. `pause()` and `resume()` dispatch neither `wake` nor `rest`: see `paused`. |
+| `wake` | The loop is drawing again after `rest`, because something changed (the pointer, a setter, a resize). Dispatched before that frame's `beforeupdate`. If the change turns out to move nothing, `rest` follows in the same frame. `pause()` and `resume()` dispatch neither `wake` nor `rest`: see `paused`. With `autoUpdate` off, it's dispatched as soon as something changes, in a microtask (never from inside the setter or event that caused it), so a driver that stopped on `rest` knows to start calling `update()` again. A change made while paused wakes it on `resume()`. |
 
 Events are plain `Event` objects. They don't bubble (an instance has no parent), can't be cancelled and carry no details. Read what you need from the instance itself, as in this `redraw` listener:
 
@@ -403,6 +412,32 @@ myEffect.addEventListener("redraw", () => {
     });
 });
 ```
+
+## Driving the effect from outside
+
+Each instance runs its own `requestAnimationFrame` loop. If your page already has one (a GSAP ticker, a game loop, a scheduler that keeps several things in step), set `autoUpdate: false` and call `update(time)` from it, so the effect's frames line up with everything else and nothing runs twice. A driven frame does everything the loop's frame would, events included.
+
+The effect still only needs frames while something is changing. To sleep when it's idle, stop calling `update()` on `rest` and start again on `wake`:
+
+```javascript
+const myEffect = new ProximityEffect(nodes, { autoUpdate: false });
+let running = true;
+
+myEffect.addEventListener("rest", () => { running = false; });
+myEffect.addEventListener("wake", () => { running = true; });
+
+myLoop.add((time) => {
+    if (running) myEffect.update(time);
+});
+```
+
+Or just call `update()` every frame: a frame with nothing to do costs very little.
+
+- **With a `target`, keep calling `update()`.** Nothing reports a target element moving, so the effect checks it every frame, and rests while it's still. A driver that sleeps on `rest` won't see it move.
+- **`FPS` does nothing.** The driver sets the rate. Easing applies once per drawn frame, so it follows the driver's rate.
+- **Hidden tabs are up to the driver.** The built-in loop stops while the tab is hidden; a driven effect draws whenever it's told to.
+- **`pause()`** still works: `update()` then draws once with no events, as it does with the loop, and `resume()` dispatches `wake` if anything changed meanwhile.
+- **Switching back** with `autoUpdate = true` starts the built-in loop again if the effect isn't resting.
 
 ## HTML attributes
 
@@ -417,7 +452,7 @@ Every argument and value is checked before anything changes, so a call that thro
 | Error | Thrown when |
 | --- | --- |
 | `TypeError` | A value is the wrong type: `nodes` isn't an Element or list of Elements, `params` isn't an object, a number or boolean property is set to something else, `target` isn't an Element, or a style or keyframe is malformed. |
-| `RangeError` | A value isn't allowed: `NaN` or `Infinity`, an empty node list, an unknown name for `direction`, `jitterMethod`, `reducedMotion`, `pointerLeave` or a preset, an unsafe custom style, a negative `FPS` or `perspective`, a node or index the instance doesn't have, or a feature that isn't supported yet (more than two keyframes, per-style parameters). |
+| `RangeError` | A value isn't allowed: `NaN` or `Infinity` (including `update(time)`), an empty node list, an unknown name for `direction`, `jitterMethod`, `reducedMotion`, `pointerLeave` or a preset, an unsafe custom style, a negative `FPS` or `perspective`, a node or index the instance doesn't have, or a feature that isn't supported yet (more than two keyframes, per-style parameters). |
 | `Error` | Constructing without a DOM, or, after `destroy()`, calling `resume()`, `addStyle()`, `removeStyle()`, `updateStyle()` or `setCenterPoints()`, or setting `nodes`. |
 
 Numbers in range are clamped rather than rejected: a negative `threshold` becomes 0, and an `attack` above 1 becomes 1.

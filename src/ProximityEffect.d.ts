@@ -71,8 +71,10 @@ export interface ProximityEffectParams
     jitterMethod?: RandomMethod | null;
     /** How close (0 to 1) easing must get to its target before snapping to it. Default 0.0001. */
     tolerance?: number | null;
-    /** A frame rate limit, or a falsy value to follow the screen refresh. Default null. */
+    /** A frame rate limit, or a falsy value to follow the screen refresh. Does nothing while `autoUpdate` is off. Default null. */
     FPS?: number | false | null;
+    /** Run the effect's own animation loop. False leaves it to outside code to call `update(time)` every frame. Default true. */
+    autoUpdate?: boolean | null;
     /** An element to track instead of the pointer. Default null. */
     target?: Element | null;
     /** Start every node at its far value and ease in. Constructor only. Default false. */
@@ -184,15 +186,15 @@ export interface ProximityEffectEventMap
 {
     /** The instance is set up, once the document has loaded. Always asynchronous. */
     ready: Event;
-    /** The animation loop is about to draw a frame. Changes made in a listener show in that frame. */
+    /** A frame is about to be drawn. Changes made in a listener show in that frame. */
     beforeupdate: Event;
-    /** The animation loop drew a frame. */
+    /** A frame was drawn, by the animation loop or a driven `update(time)`. */
     redraw: Event;
     /** A remeasure found that a node moved. */
     reflow: Event;
-    /** The nodes settled: a frame changed nothing. */
+    /** The nodes settled: a frame changed nothing. A driver can stop calling `update(time)` until `wake`, unless it follows a target element. */
     rest: Event;
-    /** The loop started drawing again after `rest`. */
+    /** There's something to draw after `rest`. With `autoUpdate` off, dispatched in a microtask after the change, so a driver knows to start again. */
     wake: Event;
 }
 
@@ -246,6 +248,9 @@ export default class ProximityEffect extends EventTarget
     set direction(direction: Direction);
     get FPS(): number | null;
     set FPS(value: number | false | null | undefined);
+    /** Whether the effect runs its own animation loop. Turning it off cancels the pending frame; turning it on starts the loop again if the effect isn't resting. */
+    get autoUpdate(): boolean;
+    set autoUpdate(value: boolean);
     get tolerance(): number;
     set tolerance(value: number);
     get reducedMotion(): ReducedMotion;
@@ -286,8 +291,13 @@ export default class ProximityEffect extends EventTarget
     getNodeIndexData(index: number): NodeData;
     getNodeIndexData<K extends keyof NodeData>(index: number, prop: K): NodeData[K];
     hasNodeIndexData(index: number, prop: keyof NodeData): boolean;
-    /** Draw one frame now. */
-    update(): void;
+    /**
+     * Draw a frame now. With `autoUpdate` on, this only draws: no remeasuring and no events.
+     * With it off, it runs the whole frame the loop would have (remeasuring and the loop events),
+     * at `time` (ms, on the `performance.now()` clock; default now), and does nothing before `ready`.
+     * While paused, it draws once with no events, in both modes.
+     */
+    update(time?: number): void;
 
     addEventListener<K extends keyof ProximityEffectEventMap>(type: K, listener: (this: ProximityEffect, evt: ProximityEffectEventMap[K]) => void, options?: boolean | AddEventListenerOptions): void;
     addEventListener(type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions): void;

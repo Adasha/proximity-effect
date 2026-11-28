@@ -1650,7 +1650,8 @@ describe("performance", () =>
         pe.addStyle("translateX", [0, 100]);
         await settle();
         runUntilIdle(5);
-        const update = vi.spyOn(pe, "update");
+        const update = vi.fn();
+        pe.addEventListener("beforeupdate", update);
         const redraw = vi.fn();
         pe.addEventListener("redraw", redraw);
 
@@ -2743,5 +2744,101 @@ describe("accessibility", () =>
         }
         // and destroy leaves the markup exactly as it was
         expect(host.innerHTML).toBe(before);
+    });
+});
+
+
+
+// Easing today moves a node a fixed fraction of the way per drawn frame, so
+// it depends on the refresh rate. These pin that, so moving to a time step
+// changes nothing until it's asked for.
+describe("easing per frame", () =>
+{
+    // the eased value after each frame, with frames ms apart
+    async function easeAt(ms, count, params = {})
+    {
+        const pe = create(makeNode(50, 0), { attack: 0.5, decay: 0.25, ...params });
+        pe.addStyle("translateX", [0, 100]);
+        await settle();
+        step(ms);
+        pe.setCoords(50, 0);
+        const values = [];
+        for (let i=0; i<count; i++)
+        {
+            step(ms);
+            values.push(pe.valueFromIndex(0));
+        }
+        return values;
+    }
+
+    it("approaches by attack each frame, the same at 60 Hz and 120 Hz", async () =>
+    {
+        const expected = [0.5, 0.25, 0.125, 0.0625];
+        expect(await easeAt(1000/60, 4)).toEqual(expected);
+        expect(await easeAt(1000/120, 4)).toEqual(expected);
+    });
+
+    it("so it eases twice as far in the same time at 120 Hz", async () =>
+    {
+        expect((await easeAt(1000/60, 3)).at(-1)).toBe(0.125);
+        expect((await easeAt(1000/120, 6)).at(-1)).toBe(0.015625);
+    });
+
+    it("moves away by decay each frame", async () =>
+    {
+        const pe = create(makeNode(50, 0), { attack: 1, decay: 0.25 });
+        pe.addStyle("translateX", [0, 100]);
+        pe.setCoords(50, 0);
+        await settle();
+        step();
+        expect(pe.valueFromIndex(0)).toBe(0);
+        pe.clearCoords();
+        const values = [];
+        for (let i=0; i<3; i++)
+        {
+            step(1000/120);
+            values.push(pe.valueFromIndex(0));
+        }
+        expect(values).toEqual([0.25, 0.4375, 0.578125]);
+    });
+
+    it("doesn't jump after a long gap, a hitch or a skipped FPS frame", async () =>
+    {
+        const pe = create(makeNode(50, 0), { attack: 0.5, FPS: 30 });
+        pe.addStyle("translateX", [0, 100]);
+        await settle();
+        step(5000);
+        pe.setCoords(50, 0);
+        step(5000);
+        expect(pe.valueFromIndex(0)).toBe(0.5);
+        step(500);
+        expect(pe.valueFromIndex(0)).toBe(0.25);
+        // too soon for 30fps, so not drawn
+        step(1000/60);
+        expect(pe.valueFromIndex(0)).toBe(0.25);
+        step(1000/60);
+        expect(pe.valueFromIndex(0)).toBe(0.125);
+    });
+
+    it("is the same driven from outside", async () =>
+    {
+        const pe = create(makeNode(50, 0), { attack: 0.5, autoUpdate: false });
+        pe.addStyle("translateX", [0, 100]);
+        await settle();
+        pe.update(0);
+        pe.setCoords(50, 0);
+        const values = [];
+        for (const time of [1000/120, 1000/120*2, 5000, 5001])
+        {
+            pe.update(time);
+            values.push(pe.valueFromIndex(0));
+        }
+        // a clock going backwards
+        pe.update(0);
+        values.push(pe.valueFromIndex(0));
+        // and no clock
+        pe.update();
+        values.push(pe.valueFromIndex(0));
+        expect(values).toEqual([0.5, 0.25, 0.125, 0.0625, 0.03125, 0.015625]);
     });
 });
