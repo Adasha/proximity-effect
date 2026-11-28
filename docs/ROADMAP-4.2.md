@@ -1,6 +1,6 @@
 # 4.2 plan
 
-**Status:** agenda set 2026-11-28. Stages 1 (#39), 2 (#40), 3 (#43) and 4 (#45) done. 4.2 is about **fixing known issues and letting other code work with the effect**. New effects (colours, `steps`, per-style params and the other ideas below) move to 4.3. No breaking changes.
+**Status:** agenda set 2026-11-28. Stages 1 (#39), 2 (#40), 3 (#43), 4 (#45) and 5 (#48) done. 4.2 is about **fixing known issues and letting other code work with the effect**. New effects (colours, `steps`, per-style params and the other ideas below) move to 4.3. No breaking changes.
 
 As with 4.1, each stage is its own PR into a `release/4.2` branch, with its own tests, types and doc changes.
 
@@ -85,11 +85,12 @@ The public `update()` is only step 5: no measuring, no events, no change to `res
 - With `autoUpdate` off, a resting instance dispatches `wake` as soon as something changes (pointer, setter, resize), deferred to a microtask so it never fires from inside a setter, so the driver can sleep on `rest` and start again on `wake`.
 - While paused, `update()` draws once with no events, in both modes, as it does today.
 - Document: with a `target`, keep calling `update()`. Turning `autoUpdate` on restarts the loop if the effect isn't resting, and turning it off cancels the pending frame. `update(time)` before `ready` does nothing. The driver decides what happens while the tab is hidden.
+- Added while building it: a driven `update()` while the effect rests with nothing new draws nothing and dispatches nothing, so a driver can call it every frame. Without this, each idle call dispatched a `wake`/`rest` pair and rewrote every node.
 
 **Groundwork for stage 6** (no change in behaviour):
 
 - **A real time step.** `#frame()` and a driven `update(time)` work out `dt`, the ms since the last drawn frame *of the same awake run*. The frame that wakes the loop counts as one nominal frame (1000/60 ms), since the gap since the last rest can be seconds. `dt` is capped (about 100 ms), so a hitch or a returning tab doesn't jump. A plain `update()` with no clock also counts as one nominal frame. Today's `#lastFrameTime` is kept across rests and is only for `FPS`, so it can't be reused as it is.
-- **One easing step.** Move the easing into a private `#ease(last, target, rate, dt)`, which ignores `dt` for now. Stage 6 changes only this function. It has the same shape as the "pluggable step function `(last, target, dt) => next`" and spring ideas below, and 4.3's per-style channels would call it too.
+- **One easing step.** Move the easing into a private `#ease()`. As built, `dt` goes into the per-frame rate table (`#rates(dt)`, below) rather than into `#ease()`, so stage 6's `**` runs once a frame, not once a node, and stage 6 changes only `#rates()`. It has the same shape as the "pluggable step function `(last, target, dt) => next`" and spring ideas below, and 4.3's per-style channels would call it too.
 - **Rates worked out once per frame,** not per node: a small per-frame table for the attack and decay factors, ready for stage 6's powers.
 - **Tests that pin today's easing:** drive the loop with fake rAF timestamps at 60 Hz and 120 Hz and record the eased values, so the groundwork provably changes nothing, and stage 6 has a 120 Hz case to check against.
 - **Docs:** one line in API.md saying `attack` and `decay` apply per drawn frame, so they depend on the screen's refresh rate and `FPS`. That's true and undocumented now, and it makes stage 6 easier to explain.
