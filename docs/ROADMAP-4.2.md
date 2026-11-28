@@ -1,6 +1,6 @@
 # 4.2 plan
 
-**Status:** agenda set 2026-11-28. Stages 1 (#39), 2 (#40), 3 (#43), 4 (#45) and 5 (#48) done. 4.2 is about **fixing known issues and letting other code work with the effect**. New effects (colours, `steps`, per-style params and the other ideas below) move to 4.3. No breaking changes.
+**Status:** agenda set 2026-11-28. Stages 1 (#39), 2 (#40), 3 (#43), 4 (#45), 5 (#48) and 6 (#50) done. 4.2 is about **fixing known issues and letting other code work with the effect**. New effects (colours, `steps`, per-style params and the other ideas below) move to 4.3. No breaking changes.
 
 As with 4.1, each stage is its own PR into a `release/4.2` branch, with its own tests, types and doc changes.
 
@@ -113,7 +113,7 @@ d = target + (last - target) * keep;
 - Cost: `keep` depends only on `dt` and the rate, so it's two `**` per frame (attack and decay), not one per node.
 - `FPS` then changes how smooth an effect looks, not how fast it eases.
 
-**Opt-in for 4.x.** It changes what existing effects look like on anything but a 60 Hz screen, and with `FPS` set: effects tuned on 120 Hz screens slow down, and `FPS`-limited ones speed up. So it's a new param, default off, with the default flipping in 5.0. Name to decide: something like `easeBy: "frame" | "time"`. Avoid plain `easing`, which the falloff curve idea below would want for CSS easing strings.
+**Opt-in for 4.x.** It changes what existing effects look like on anything but a 60 Hz screen, and with `FPS` set: effects tuned on 120 Hz screens slow down, and `FPS`-limited ones speed up. So it's a new param, default off, with the default flipping in 5.0. Named `easeBy: "frame" | "time"`, default `"frame"`. Not plain `easing`, which the falloff curve idea below would want for CSS easing strings.
 
 **Deprecate `FPS`.** Time-based easing makes it redundant:
 
@@ -122,6 +122,11 @@ d = target + (last - target) * keep;
 - **What it costs to keep.** A 1 ms tolerance hack in the loop, a `#lastFrameTime` that can't double as the easing `dt`, a question in every scheduling design (stage 5, stage 8), and easing speed that depends on the cap. No demo uses it.
 
 It can't go before 5.0 (no breaking changes in 4.x), and it can't be deprecated before this stage ships, since until then it's the only built-in way to rein in fast easing on high-refresh screens. So, in this stage: mark `FPS` deprecated in API.md, the README and the `.d.ts` (`@deprecated`), pointing to the new param for even easing across screens and to `autoUpdate: false` for capping or syncing the frame rate. It keeps working, with no console warning. If this stage slips to 4.3, the deprecation goes with it.
+
+**Added while building it:**
+
+- A driver calling `update(t)` twice with the same `t` gave a 0 ms step, so nothing moved and the effect dispatched `rest` before it arrived. Easing by time treats a step as at least 1 ms.
+- The frame that wakes the effect from rest counts as one 60 Hz frame at any refresh rate (stage 5's design), so at 120 Hz it's about 8 ms ahead once per wake. Left as it is.
 
 **Tests:** the 60 Hz and 120 Hz cases from stage 5 match over the same time with the param on and still differ with it off; a long gap after `rest` doesn't jump; a capped hitch doesn't jump; `primeDistances` and reduced motion are unaffected.
 
