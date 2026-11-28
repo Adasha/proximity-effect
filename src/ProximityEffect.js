@@ -74,6 +74,9 @@ const NODE_DATA = Object.freeze({
  * @fires ProximityEffect#ready
  * @fires ProximityEffect#redraw
  * @fires ProximityEffect#reflow
+ * @fires ProximityEffect#beforeupdate
+ * @fires ProximityEffect#wake
+ * @fires ProximityEffect#rest
  */
 export default class ProximityEffect extends EventTarget
 {
@@ -86,6 +89,10 @@ export default class ProximityEffect extends EventTarget
     #DEFAULT_RUNOFF         = 100;
     #DEFAULT_SCATTER_METHOD = "uniform";
     #DEFAULT_JITTER_METHOD  = "uniform";
+    // the time step of a frame with no clock to measure it by, in ms
+    #NOMINAL_FRAME          = 1000/60;
+    // the longest time step a frame can take, so a hitch or a returning tab doesn't jump
+    #MAX_FRAME              = 100;
 
 
     #globalParams = {};
@@ -106,7 +113,13 @@ export default class ProximityEffect extends EventTarget
     #shadowRoots = new Map();
     #resizeObserver = null;
     #frameId = null;
+    // the last frame the FPS limit let through; kept across rests
     #lastFrameTime;
+    // the clock time of the last frame drawn since the effect woke, for the
+    // time step; undefined while resting
+    #lastDrawTime;
+    // with autoUpdate off, a wake waiting for its microtask
+    #wakeQueued = false;
     #needsMeasure = false;
     #needsPinnedMeasure = false;
     #measureWhenSettled = false;
@@ -165,7 +178,8 @@ export default class ProximityEffect extends EventTarget
      * @param {number}  [params.jitterY=0] - The effect jitter for the Y axis only, in pixels.
      * @param {string}  [params.jitterMethod="uniform"] - The random method for generating jitter values, "uniform" or "normal" ("gaussian" is an alias).
      * @param {number}  [params.tolerance=0.0001] - How close (0 to 1) eased distances must get to their target before snapping to it.
-     * @param {number|null|false} [params.FPS] - A frame rate limit, or null, false or 0 to follow the screen refresh.
+     * @param {number|null|false} [params.FPS] - A frame rate limit, or null, false or 0 to follow the screen refresh. Does nothing while autoUpdate is off.
+     * @param {boolean} [params.autoUpdate=true] - Run the effect's own animation loop. Set to false to drive it from outside by calling update(time) every frame.
      * @param {Element} [params.target] - An element to track instead of the pointer.
      * @param {boolean} [params.primeDistances=false] - Prime the initial distances to create a transition on load. Only available through params argument in constructor.
      * @param {boolean} [params.zIndex=false] - Set each node's z-index from its distance, so the nearest nodes sit on top.
@@ -202,6 +216,7 @@ export default class ProximityEffect extends EventTarget
         const param = (key, fallback) => Object.hasOwn(params, key) && params[key]!=null ? params[key] : fallback;
 
         this.#globalParams.primeDistances = Validate.boolean(param("primeDistances", false), "primeDistances");
+        this.autoUpdate   = param("autoUpdate", true);
 
         // set global parameter values (nodes come last, so their data is built once)
         this.scaleEffect  = param("scaleEffect", 1);
@@ -826,6 +841,46 @@ export default class ProximityEffect extends EventTarget
 
 
     /**
+     * Whether the effect runs its own animation loop.
+     * @return {boolean} False when it's driven from outside with update(time).
+     */
+    get autoUpdate()
+    {
+        return this.#globalParams.autoUpdate;
+    }
+
+    /**
+     * Run the effect's own animation loop (true), or leave it to outside code
+     * to call update(time) every frame (false). Turning it off cancels the
+     * pending frame; turning it on starts the loop again if the effect isn't resting.
+     * @param {boolean} value - Whether to run the effect's own loop.
+     * @throws {TypeError} If the value is not a boolean.
+     */
+    set autoUpdate(value)
+    {
+        Validate.boolean(value, "autoUpdate");
+        if (value===this.#globalParams.autoUpdate)
+        {
+            return;
+        }
+        this.#globalParams.autoUpdate = value;
+        // the two clocks needn't agree, so the next frame starts the time step afresh
+        this.#lastDrawTime = undefined;
+        if (value)
+        {
+            this.#resumeLoop();
+        }
+        else
+        {
+            this.#stop();
+        }
+    }
+
+
+
+
+
+    /**
      * Get the easing tolerance.
      * @return {number} The tolerance value.
      */
@@ -1310,6 +1365,8 @@ export default class ProximityEffect extends EventTarget
     {
         this.#paused = true;
         this.#stop();
+        // the time spent paused isn't a time step
+        this.#lastDrawTime = undefined;
     }
 
 
@@ -1322,12 +1379,7 @@ export default class ProximityEffect extends EventTarget
     {
         this.#assertAlive("resume");
         this.#paused = false;
-        // anything that changed while paused has already asked for a frame; a
-        // settled effect with nothing new stays settled, so resume() doesn't wake it
-        if (this.#awake || this.#changed || !this.#atRest || this.#followingTarget())
-        {
-            this.#schedule();
-        }
+        this.#resumeLoop();
     }
 
 
@@ -1545,13 +1597,52 @@ export default class ProximityEffect extends EventTarget
 
 
 
-    // ask for the next frame without saying anything has changed
+    // ask for the next frame without saying anything has changed. With
+    // autoUpdate off, the driver draws the frames, so a resting effect that has
+    // something new tells it with 'wake' instead
     #schedule()
     {
-        if (this.#ready && !this.#paused && !this.#destroyed && this.#frameId===null
-            && document.visibilityState!=="hidden")
+        if (!this.#ready || this.#paused || this.#destroyed)
+        {
+            return;
+        }
+        if (!this.autoUpdate)
+        {
+            if (this.#awake && this.#atRest && !this.#wakeQueued)
+            {
+                // never dispatched from inside the setter or event that caused it
+                this.#wakeQueued = true;
+                queueMicrotask(() => this.#queuedWake());
+            }
+        }
+        else if (this.#frameId===null && document.visibilityState!=="hidden")
         {
             this.#frameId = requestAnimationFrame(this.#onFrame);
+        }
+    }
+
+
+
+    // a frame drawn since it was queued may have woken it already
+    #queuedWake()
+    {
+        this.#wakeQueued = false;
+        if (this.#atRest && !this.autoUpdate && this.#ready && !this.#paused && !this.#destroyed)
+        {
+            this.#atRest = false;
+            this.dispatchEvent(new Event("wake"));
+        }
+    }
+
+
+
+    // after pause() or a switch of driver: anything that changed meanwhile has
+    // already asked for a frame, and a settled effect with nothing new stays settled
+    #resumeLoop()
+    {
+        if (this.#awake || this.#changed || !this.#atRest || this.#followingTarget())
+        {
+            this.#schedule();
         }
     }
 
@@ -1612,6 +1703,10 @@ export default class ProximityEffect extends EventTarget
         if (document.visibilityState==="hidden")
         {
             this.#stop();
+            if (this.autoUpdate)
+            {
+                this.#lastDrawTime = undefined;
+            }
         }
         else
         {
@@ -1650,6 +1745,15 @@ export default class ProximityEffect extends EventTarget
         }
 
         this.#lastFrameTime = timestamp;
+        this.#runFrame(timestamp);
+    }
+
+
+
+    // One whole frame: remeasure if asked, dispatch the loop events and draw.
+    // Run by the animation loop, or by update(time) when autoUpdate is off.
+    #runFrame(time)
+    {
         const awake = this.#awake;
         this.#awake = false;
         // marks from earlier frames have already been reported, if they resized anything
@@ -1669,10 +1773,12 @@ export default class ProximityEffect extends EventTarget
             this.dispatchEvent(new Event("reflow"));
         }
 
-        // when the only reason for this frame is following the target, and it
-        // hasn't moved, there's nothing to draw
-        const idle = !awake && !moved && !this.#changed;
-        if (!(idle && this.#followingTarget() && this.#samePoint(this.#targetPoint(), this.#lastTargetPoint)))
+        // A resting effect with nothing new has nothing to draw: the loop only
+        // runs such a frame to follow a target that hasn't moved, and a driver
+        // may call update() every frame
+        const idle = !awake && !moved && !this.#changed && this.#atRest
+            && (!this.#followingTarget() || this.#samePoint(this.#targetPoint(), this.#lastTargetPoint));
+        if (!idle)
         {
             if (this.#atRest)
             {
@@ -1686,7 +1792,8 @@ export default class ProximityEffect extends EventTarget
             {
                 return;
             }
-            this.update();
+            this.#draw(this.#timeStep(time));
+            this.#lastDrawTime = time;
             this.dispatchEvent(new Event("redraw"));
             if (this.#destroyed)
             {
@@ -1697,6 +1804,7 @@ export default class ProximityEffect extends EventTarget
             if (!this.#changed && !this.#measureWhenSettled && !this.#awake && !this.#needsMeasure)
             {
                 this.#atRest = true;
+                this.#lastDrawTime = undefined;
                 this.dispatchEvent(new Event("rest"));
             }
         }
@@ -1708,6 +1816,17 @@ export default class ProximityEffect extends EventTarget
         {
             this.#schedule();
         }
+    }
+
+
+
+    // The ms since the last frame drawn in this awake run. The frame that wakes
+    // the effect has nothing to measure from (the gap since it rested can be
+    // seconds), so it counts as one nominal frame, as does a clock going backwards.
+    #timeStep(time)
+    {
+        const dt = this.#lastDrawTime===undefined ? this.#NOMINAL_FRAME : time - this.#lastDrawTime;
+        return dt>=0 ? Math.min(dt, this.#MAX_FRAME) : this.#NOMINAL_FRAME;
     }
 
 
@@ -2011,7 +2130,7 @@ export default class ProximityEffect extends EventTarget
         const target = evt.target;
         if (target===document)
         {
-            // update() moves the nodes that scroll with the page; the rest need measuring
+            // drawing moves the nodes that scroll with the page; the rest need measuring
             if (this.#nodeData.some(data => data.scrollsWithPage===false))
             {
                 this.#needsPinnedMeasure = true;
@@ -2426,7 +2545,7 @@ export default class ProximityEffect extends EventTarget
     /**
      * A frame was drawn by the animation loop. Only frames that are drawn
      * dispatch it, so an idle effect dispatches nothing. Calling update()
-     * directly doesn't dispatch it.
+     * directly doesn't dispatch it, unless autoUpdate is off.
      * @event ProximityEffect#redraw
      * @type {Event}
      */
@@ -2436,6 +2555,30 @@ export default class ProximityEffect extends EventTarget
      * a container scroll, a change of nodes...). Dispatched before that frame
      * is drawn.
      * @event ProximityEffect#reflow
+     * @type {Event}
+     */
+
+    /**
+     * A frame is about to be drawn. Changes made in a listener (updateStyle(),
+     * setCoords()...) show in this frame.
+     * @event ProximityEffect#beforeupdate
+     * @type {Event}
+     */
+
+    /**
+     * The effect has something to draw after resting. With autoUpdate on,
+     * dispatched at the start of the frame that draws it. With autoUpdate off,
+     * dispatched in a microtask after the change, so a driver that stopped on
+     * 'rest' knows to start calling update(time) again.
+     * @event ProximityEffect#wake
+     * @type {Event}
+     */
+
+    /**
+     * A drawn frame changed nothing and nothing is waiting: the nodes have
+     * settled. A driver can stop calling update(time) until 'wake', unless it
+     * follows a target element.
+     * @event ProximityEffect#rest
      * @type {Event}
      */
 
@@ -2521,26 +2664,58 @@ export default class ProximityEffect extends EventTarget
 
 
     /**
-     * Draw one frame now: work out each node's distance from the target and
-     * write its styles. The animation loop calls this by itself, so it's only
-     * needed to draw while paused, or to draw straight away. It doesn't
-     * dispatch 'redraw', and does nothing once the instance is destroyed.
+     * Draw a frame now.
+     *
+     * With autoUpdate on (the default), this only works out each node's
+     * distance from the target and writes its styles: no remeasuring and no
+     * events. The animation loop draws by itself, so it's only needed to draw
+     * while paused, or to draw straight away.
+     *
+     * With autoUpdate off, this runs the whole frame the loop would have run:
+     * remeasuring after a resize or scroll, and the 'reflow', 'wake',
+     * 'beforeupdate', 'redraw' and 'rest' events. It does nothing before 'ready'.
+     *
+     * While paused, it draws once with no events, in both modes. It does
+     * nothing once the instance is destroyed.
+     * @param {number} [time=performance.now()] - The frame's time in ms, on the same clock as performance.now() and requestAnimationFrame timestamps. Only used with autoUpdate off.
+     * @throws {TypeError} If time is given and isn't a number.
+     * @throws {RangeError} If time is NaN or infinite.
      */
-    update()
+    update(time)
     {
         if (this.#destroyed)
         {
             return;
         }
+        if (time!==undefined)
+        {
+            Validate.finite(time, "time");
+        }
+        if (this.autoUpdate || this.#paused)
+        {
+            this.#draw(this.#NOMINAL_FRAME);
+        }
+        else if (this.#ready)
+        {
+            this.#runFrame(time ?? performance.now());
+        }
+    }
 
+
+
+    // Work out each node's distance from the target, ease it and write its
+    // styles. dt is the frame's time step in ms (unused until easing is timed).
+    #draw(dt)
+    {
         // the layout reads (page scroll, a target's position) happen before any
         // style is written; node centres are measured separately and cached
         this.#followScroll();
         const point   = this.#targetPoint(),
               groups  = this.#styleGroups,
               rewrite = this.#needsRewrite,
-              instant = this.motionReduced,
-              { invert, attack, decay, tolerance, direction, zIndex, perspective, scaleEffect } = this.#globalParams,
+              { invert, tolerance, direction, zIndex, perspective, scaleEffect } = this.#globalParams,
+              // worked out once a frame, not once a node
+              { attack, decay } = this.#rates(dt),
               threshold = this.#globalParams.threshold * scaleEffect,
               runoff    = this.#globalParams.runoff * scaleEffect;
 
@@ -2586,8 +2761,8 @@ export default class ProximityEffect extends EventTarget
             // apply easing (the first frame starts where it is, unless primed;
             // with reduced motion there's no easing at all)
             const last = data.lastDelta,
-                  rate = instant ? 1 : AdashaUtils.xor(td>last, invert) ? decay : attack;
-            let d = last===undefined ? td : last+(td-last)*rate;
+                  rate = AdashaUtils.xor(td>last, invert) ? decay : attack;
+            let d = last===undefined ? td : this.#ease(last, td, rate);
 
             // easing only approaches its target, so snap once close enough to come to rest
             if (rate>0 && Math.abs(td-d)<=tolerance)
@@ -2612,6 +2787,26 @@ export default class ProximityEffect extends EventTarget
 
         this.#changed = changed;
     } // update end
+
+
+
+    // This frame's easing step for each direction: the fraction of the
+    // remaining way a node moves. Per drawn frame for now, so dt isn't used;
+    // reduced motion doesn't ease at all.
+    #rates(dt) // eslint-disable-line no-unused-vars
+    {
+        return this.motionReduced
+            ? { attack: 1, decay: 1 }
+            : { attack: this.#globalParams.attack, decay: this.#globalParams.decay };
+    }
+
+
+
+    // one easing step from last towards target
+    #ease(last, target, rate)
+    {
+        return last + (target-last)*rate;
+    }
 
 
 

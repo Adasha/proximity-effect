@@ -27,7 +27,7 @@ const params: ProximityEffectParams = {
     threshold: 10, runoff: 200, invert: true, direction: "horizontal", attack: 0.5, decay: 0.2,
     offsetX: 1, offsetY: 2, jitter: 3, jitterX: 4, jitterY: 5, jitterMethod: "gaussian",
     tolerance: 0.01, FPS: 30, target: el, primeDistances: true, zIndex: true, perspectiveOrigin: true, perspective: 500, reducedMotion: "snap",
-    scaleEffect: 0.5, pointerLeave: "hold", touchDrag: el,
+    scaleEffect: 0.5, pointerLeave: "hold", touchDrag: el, autoUpdate: false,
 };
 const pe = new ProximityEffect(el, params);
 new ProximityEffect(el, { FPS: false, target: null, threshold: null });
@@ -80,6 +80,10 @@ pe.jitterX = 1;
 pe.jitterY = 1;
 pe.jitterMethod = "normal";
 pe.direction = "vertical";
+pe.autoUpdate = false;
+assert<boolean>(pe.autoUpdate);
+// @ts-expect-error autoUpdate is a boolean
+pe.autoUpdate = null;
 pe.FPS = 60;
 pe.FPS = null;
 assert<number | null>(pe.FPS);
@@ -157,9 +161,10 @@ pe.setCenterPoints();
 pe.pause();
 pe.resume();
 pe.update();
+pe.update(performance.now());
 pe.destroy();
-// @ts-expect-error update takes no arguments
-pe.update(16);
+// @ts-expect-error time is a number
+pe.update("16");
 // @ts-expect-error private
 pe.updatePointer(new PointerEvent("pointermove"));
 // @ts-expect-error private

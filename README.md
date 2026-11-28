@@ -151,6 +151,7 @@ Next, define the effect parameters in an object. All parameters are optional. Ev
 | `pointerLeave` | String | What to do when a touch or pen lifts: `"rest"` eases back to rest, and `"hold"` keeps the last point (on the same spot on the page) until the next touch. A mouse leaving the page always rests. Default is `"rest"`. |
 | `touchDrag` | Boolean or Element | Keeps a touch dragging over the effect for the effect instead of scrolling the page, by setting `touch-action: pinch-zoom`: `true` on each element, or on an element you pass (such as their container) so the gaps count too. Default is `false`. |
 | `FPS` | Number | A frame rate limit. `null`, `false` or 0 follows the screen's refresh rate. Default is `null`. |
+| `autoUpdate` | Boolean | Whether the effect runs its own animation loop. Set it to `false` to draw the frames from your own loop with `update(time)`. Default is `true`. |
 | `zIndex` | Boolean | Sets each element's `z-index` from its distance, so the nearest sit on top. Default is `false`. |
 | `perspectiveOrigin` | Boolean | Sets the parent's `perspective-origin` to the centre of the elements, so a `perspective` on a big parent (such as the page) is viewed from the middle of the elements. The elements must share a parent. Default is `false`. |
 | `perspective` | Number | Gives each element's 3D transforms their own perspective, in pixels, viewed from the element's centre, so elements look the same wherever they are on the page. Use it instead of setting `perspective` on the parent. Default is `null` (none). |
@@ -251,6 +252,7 @@ myEffect.addStyle("rotateZ", [{ value: 0, scatter: 30 }, { value: 0, scatter: 90
 | `hasStyle(name)` and `removeStyle(name)` | Find or remove styles by preset name, `func` or `id`. |
 | `updateStyle(name, keyframes)` | Give matching styles new keyframes, keeping their place in the stack and each element's scatter. |
 | `valueFrom(element)` and `valueFromIndex(index)` | An element's eased value from 0 (near) to 1 (far), the one its styles were drawn with, for driving anything else from the effect. |
+| `update([time])` | Draw a frame now. With `autoUpdate: false`, call it from your own animation loop: see [Driving the effect from outside](docs/API.md#driving-the-effect-from-outside). |
 | `setCenterPoints()` | Measure the elements again. Only needed if they move in a way the effect can't see, such as a CSS animation. |
 
 The effect also dispatches events: `ready` once it has set up, `beforeupdate` and `redraw` around each frame it draws, `reflow` when it finds an element has moved, and `rest` and `wake` when the elements settle and start moving again (the `resting` property says which):
