@@ -16,12 +16,16 @@
 <div id="grid"></div>
 
 <script type="module">
-// Usage: bench.html?n=1000&styles=all|filter&lib=../src/ProximityEffect.js
+// Usage: bench.html?n=1000&styles=all|filter|layout&instances=1&target=0&lib=../src/ProximityEffect.js
+// The n nodes are split between `instances` instances. With target=1 they
+// follow a moving element instead of the pointer.
 // scripts/bench.js runs this headlessly and prints window.benchResult.
-const query  = new URLSearchParams(location.search);
-const n      = Number(query.get("n") ?? 1000);
-const styles = query.get("styles") ?? "all";
-const lib    = query.get("lib") ?? "../src/ProximityEffect.js";
+const query     = new URLSearchParams(location.search);
+const n         = Number(query.get("n") ?? 1000);
+const styles    = query.get("styles") ?? "all";
+const instances = Number(query.get("instances") ?? 1);
+const useTarget = query.get("target")==="1";
+const lib       = query.get("lib") ?? "../src/ProximityEffect.js";
 
 const { default: ProximityEffect } = await import(lib);
 
@@ -33,20 +37,35 @@ for (let i=0; i<n; i++)
     grid.append(el);
 }
 
-const pe = new ProximityEffect(grid.children, { threshold: 0, runoff: 200, attack: 0.3, decay: 0.3 });
-if (styles==="all")
+// a target the page moves itself, as a draggable or animated element would be
+const target = useTarget ? document.createElement("div") : null;
+if (target)
 {
-    pe.addStyle("scale",   [1.5, 1]);
-    pe.addStyle("rotate",  [45, 0]);
+    target.style.cssText = "position: fixed; left: 0; top: 0; width: 10px; height: 10px; background: #c33; z-index: 9999;";
+    document.body.append(target);
 }
-else if (styles==="layout")
+
+const all = [...grid.children],
+      per = Math.ceil(n/instances),
+      pes = [];
+for (let k=0; k<instances; k++)
 {
-    // resizes the nodes, so the ResizeObserver reports every frame
-    pe.addStyle({ rule: "width", unit: "px" }, [36, 24]);
+    const pe = new ProximityEffect(all.slice(k*per, (k+1)*per), { threshold: 0, runoff: 200, attack: 0.3, decay: 0.3, target });
+    if (styles==="all")
+    {
+        pe.addStyle("scale",   [1.5, 1]);
+        pe.addStyle("rotate",  [45, 0]);
+    }
+    else if (styles==="layout")
+    {
+        // resizes the nodes, so the ResizeObserver reports every frame
+        pe.addStyle({ rule: "width", unit: "px" }, [36, 24]);
+    }
+    pe.addStyle("blur",    [0, 2]);
+    pe.addStyle("opacity", [100, 40]);
+    pes.push(pe);
 }
-pe.addStyle("blur",    [0, 2]);
-pe.addStyle("opacity", [100, 40]);
-await new Promise(resolve => pe.addEventListener("ready", resolve, { once: true }));
+await Promise.all(pes.map(pe => new Promise(resolve => pe.addEventListener("ready", resolve, { once: true }))));
 
 
 const frame  = () => new Promise(requestAnimationFrame);
@@ -60,51 +79,75 @@ const cx = innerWidth/2, cy = innerHeight/2;
 function pointAt(i)
 {
     const a = i/20;
+    if (target)
+    {
+        target.style.transform = `translate(${cx + Math.cos(a)*250 - 5}px, ${cy + Math.sin(a)*250 - 5}px)`;
+        return;
+    }
     document.dispatchEvent(new PointerEvent("pointermove", { clientX: cx + Math.cos(a)*250, clientY: cy + Math.sin(a)*250, isPrimary: true, pointerType: "mouse" }));
 }
 
-// count and time the instance's work without changing the library
-let updates = 0, updateMs = [], reflowMs = [];
-const update = pe.update, setCenterPoints = pe.setCenterPoints;
-pe.update = function() { const t = performance.now(); update.call(this); updateMs.push(performance.now()-t); updates++; };
-pe.setCenterPoints = function() { const t = performance.now(); setCenterPoints.call(this); reflowMs.push(performance.now()-t); };
+// count and time the instances' work without changing the library. Each
+// instance's draw is timed from its 'beforeupdate' to its 'redraw', which
+// takes in any layout its reads force; updateMs sums them over a frame.
+let updates = 0, updateMs = [], reflowMs = [], frameUpdateMs = 0;
+for (const pe of pes)
+{
+    let start = 0;
+    pe.addEventListener("beforeupdate", () => { start = performance.now(); });
+    pe.addEventListener("redraw", () => { frameUpdateMs += performance.now()-start; updates++; });
+    const setCenterPoints = pe.setCenterPoints;
+    pe.setCenterPoints = function() { const t = performance.now(); setCenterPoints.call(this); reflowMs.push(performance.now()-t); };
+}
+// one frame's total, once every instance has drawn it
+function collect()
+{
+    if (frameUpdateMs>0)
+    {
+        updateMs.push(frameUpdateMs);
+        frameUpdateMs = 0;
+    }
+}
 
 
-const result = { n, styles, lib };
+const result = { n, styles, instances, target: useTarget, lib };
 
-// 1. One frame's work, measured synchronously: update() plus the style
-// recalculation and layout it causes. The loop is paused so it can't interfere.
-pe.pause();
+// 1. One frame's work, measured synchronously: every instance's update() plus
+// the style recalculation and layout they cause. The loops are paused so they
+// can't interfere.
+pes.forEach(pe => pe.pause());
 const sync = [];
 for (let i=0; i<120; i++)
 {
     pointAt(i);
     const t = performance.now();
-    pe.update();
+    pes.forEach(pe => pe.update());
     void document.documentElement.offsetWidth;
     sync.push(performance.now()-t);
 }
 result.syncFrameMs = stats(sync.slice(20));
-pe.resume();
+pes.forEach(pe => pe.resume());
+frameUpdateMs = 0;
 
 // 2. The real loop with the pointer moving every frame.
 updateMs = [];
 let movingReflows = 0;
 const countReflow = () => movingReflows++;
-pe.addEventListener("reflow", countReflow);
+pes.forEach(pe => pe.addEventListener("reflow", countReflow));
 const intervals = [];
 let last = await frame();
 for (let i=0; i<180; i++)
 {
     pointAt(i);
     const now = await frame();
+    collect();
     intervals.push(now-last);
     last = now;
 }
 result.movingUpdateMs = stats(updateMs.slice(20));
 result.movingFrameIntervalMs = stats(intervals.slice(20));
 result.movingReflows = movingReflows;
-pe.removeEventListener("reflow", countReflow);
+pes.forEach(pe => pe.removeEventListener("reflow", countReflow));
 
 // 3. Idle: the pointer stops. Count the frames drawn once it has had time to settle.
 await wait(1500);
@@ -115,13 +158,13 @@ result.idleUpdatesPer2s = updates;
 // 4. Remeasuring every node's centre, which happens after a scroll or resize.
 for (let i=0; i<5; i++)
 {
-    pe.setCenterPoints();
+    pes.forEach(pe => pe.setCenterPoints());
 }
 result.measureMs = stats(reflowMs);
 
 // 5. Scrolling with the pointer still: frame times while centres are remeasured.
 let reflows = 0;
-pe.addEventListener("reflow", () => reflows++);
+pes.forEach(pe => pe.addEventListener("reflow", () => reflows++));
 const scrollIntervals = [];
 last = await frame();
 for (let i=0; i<60; i++)
@@ -135,7 +178,7 @@ await wait(200);
 result.scrollReflowEvents = reflows;
 result.scrollFrameIntervalMs = stats(scrollIntervals.slice(5));
 
-pe.destroy();
+pes.forEach(pe => pe.destroy());
 
 document.getElementById("report").textContent = JSON.stringify(result, null, 2);
 window.benchResult = result;

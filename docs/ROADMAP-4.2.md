@@ -1,6 +1,6 @@
 # 4.2 plan
 
-**Status:** agenda set 2026-11-28. Stages 1 (#39), 2 (#40), 3 (#43), 4 (#45), 5 (#48), 6 (#50) and 7 (#55) done. Stage 7 was cut down to a warning on 2026-11-29, with stacking instances on one node to be discussed after 4.3. 4.2 is about **fixing known issues and letting other code work with the effect**. New effects (colours, `steps`, per-style params and the other ideas below) move to 4.3. No breaking changes.
+**Status:** agenda set 2026-11-28. Stages 1 (#39), 2 (#40), 3 (#43), 4 (#45), 5 (#48), 6 (#50) and 7 (#55) done. Stage 7 was cut down to a warning on 2026-11-29, with stacking instances on one node to be discussed after 4.3. Stage 8 was measured and planned on 2026-11-29. 4.2 is about **fixing known issues and letting other code work with the effect**. New effects (colours, `steps`, per-style params and the other ideas below) move to 4.3. No breaking changes.
 
 As with 4.1, each stage is its own PR into a `release/4.2` branch, with its own tests, types and doc changes.
 
@@ -13,11 +13,11 @@ As with 4.1, each stage is its own PR into a `release/4.2` branch, with its own 
 | 5 | Drive the effect from outside: `autoUpdate: false` and `update(time)` | API | 2 | M |
 | 6 | Easing that doesn't depend on frame rate (opt-in), and deprecate `FPS` | API | 5 | S |
 | 7 | Warn when several instances share an element | Fix | none | S |
-| 8 | One shared scheduler for every instance on a page (stretch) | Fix (perf) | 2, 5 | M–L |
+| 8 | One shared frame for every instance on a page | Fix (perf) | 2, 5 | M |
 | 9 | Look again at the two layout known issues | Fix | none | S each |
 | 10 | Release: docs, types, demos, changelog | | 1–9 | S |
 
-Stages 1 to 4 are small and independent, so they can go in any order or side by side. Stages 6 and 8 are the ones that can slip to 4.3 without blocking anything else.
+Stages 1 to 4 are small and independent, so they can go in any order or side by side. Stage 8 was a stretch that could slip to 4.3, but measuring showed it's worth doing in 4.2.
 
 ## Stage 1: give back only what was written
 
@@ -171,9 +171,75 @@ It can't go before 5.0 (no breaking changes in 4.x), and it can't be deprecated 
 
 **Size:** S.
 
-## Stage 8: one scheduler for every instance (stretch)
+## Stage 8: one frame for every instance
 
-[Section 2](#2-a-shared-scheduler-for-all-instances-on-a-page) below. It fixes the forced layout per instance per frame when instances use a `target`. Instances register with the scheduler itself, so it doesn't need stage 7's element record. Measuring a shared node once for all its owners goes with the stacking design, after 4.3. With the shared scheduler, stage 5's outside driver can drive the shared scheduler instead of each instance. Measure first with a multi-instance `npm run bench` case. If the gain is small, move it to 4.3.
+**Measured first (2026-11-29).** `npm run bench` has a multi-instance case now: `--instances 1,5,20` splits the nodes between that many instances, and `--target` has them follow a moving element instead of the pointer. To see what a shared frame would gain before building one, a throwaway harness drove every instance from one rAF callback in two ways: as today, and with the reads done once up front (the page scroll read once and handed to every instance, the target read once and passed in with `setCoords()`). Script time per frame, median, headless Chrome, all nodes following a moving target:
+
+| Styles | Nodes | Instances | Today | Reads first | Layouts per frame, today → reads first |
+| --- | --- | --- | --- | --- | --- |
+| paint only (`scale`, `rotate`, `blur`, `opacity`) | 1000 | 1 | 1.6 ms | 1.6 ms | 0 → 0 |
+| | 1000 | 5 | 3.1 ms | 1.5 ms | 0 → 0 |
+| | 1000 | 20 | 4.7 ms | 1.7 ms | 0 → 0 |
+| | 5000 | 20 | 4.1 ms | 1.3 ms | 0 → 0 |
+| plus `width` | 1000 | 5 | 4.8 ms | 1.5 ms | 4 → 1 |
+| | 1000 | 20 | 11.7 ms | 1.5 ms | 14 → 1 |
+| | 5000 | 20 | 16.5 ms | 1.4 ms | 4 → 1 |
+
+What it shows:
+
+- **The gain is real, so it stays in 4.2.** With reads first, any number of instances costs what one does. With a style that changes layout, 20 instances spend a whole frame's budget today.
+- **It isn't only the target.** The plan said the forced layout came from `getBoundingClientRect()` on the target. Reading `window.scrollX`/`scrollY` ([#followScroll()](../src/ProximityEffect.js#L2209), [#heldPoint()](../src/ProximityEffect.js#L2618)) forces it too, so instances following the pointer pay the same as ones following a target.
+- **With paint-only styles it's style recalcs, not layouts.** Chrome lays out once either way, but recalculates style once per instance per frame (15 a frame with 20 instances). The cost is smaller, but there's still about 3 ms to win.
+- **Shared listeners, `ResizeObserver` and `matchMedia` gain nothing per frame.** Every instance still has to handle each event, and they only cost at setup. So they move to 4.3 (see [section 2](#2-a-shared-scheduler-for-all-instances-on-a-page)), and stage 8 is about the frame only. Size goes from M–L to M.
+
+**How a frame works today** (stage 5's list): each instance's own rAF callback runs `#frame()`, then `#runFrame()`. That checks `FPS`, remeasures if asked, reads the point to see whether the frame is idle, dispatches `wake` and `beforeupdate`, then [#draw()](../src/ProximityEffect.js#L2813) reads the scroll and the point again and writes the styles, then `redraw` and `rest`. Instance B's reads come after instance A's writes, so every instance after the first forces a style recalc (and a layout, if a style changes layout).
+
+**Change:**
+
+- **One rAF for the module.** A module-level set of instances due a frame, in the order they asked for one, and one pending `requestAnimationFrame`. `#schedule()` adds the instance and asks for the frame if none is pending. `#stop()` takes it out and cancels the frame once the set is empty. The callback takes the set and clears it, so anything that asks for a frame while it runs goes into the next one.
+- **The frame runs in phases across every due instance**, each phase for all of them before the next:
+  1. **Begin:** the `FPS` check. An instance whose frame isn't due yet is skipped and asks for the next frame, as now. Then remeasure if asked, and dispatch `reflow`.
+  2. **Read:** the page scroll once, and each instance's point, with a target's rect read once per element per phase. Then the idle check.
+  3. **Before:** `wake` and `beforeupdate` for each instance that isn't idle.
+  4. **Read again**, for the instances that will draw, since `beforeupdate` listeners can change `target`, coords or the page. Done for all of them before any writes, so a listener that writes to the page costs one layout, not one per instance.
+  5. **Write:** `#draw()` for each, with the scroll and point from phase 4 passed in instead of read.
+  6. **After:** `redraw` and `rest` for each, and ask for the next frame if still awake.
+- **Measuring in phase 1 stays per instance** (write, read, write back). Each measuring instance forces a layout, but only on frames after a resize or scroll, or a page scroll with fixed or sticky nodes. Doing it in three passes across instances is the same split again; it waits until the bench says it's worth it. (Measuring a shared node once for all its owners is still part of the stacking design, after 4.3.)
+- **One code path.** The phases are private methods, run by a private static method that takes a list of instances. The shared loop passes the set, and a driven `update(time)` passes `[this]`. The autoUpdate-on `update()` (draw only) reads the scroll and point itself, as now.
+- **Instances stay independent:**
+  - An instance paused, destroyed, or with `autoUpdate` turned off by another instance's listener during the frame is skipped in the phases left. One that asks for a frame during it gets the next frame.
+  - Each instance's step in each phase is wrapped, so an exception in one instance is reported with `reportError()` (or rethrown in a microtask where that's missing) and the others still draw. Listener exceptions don't need this, since `dispatchEvent` reports them already.
+  - A hidden tab: rAF doesn't fire, as now. Each instance still runs its own `#visibilityChange()`.
+- **Driven instances** (`autoUpdate: false`) never join the shared set. Turning `autoUpdate` off takes the instance out, and turning it on adds it if it isn't resting.
+- **Two copies of the module on one page** (the ESM and global builds, or a bundler duplicating the package) each have their own loop. Both work; they just don't batch with each other, as with stage 7's warning.
+- **Cost with one instance:** the same reads and writes as today, plus a `Set` add and a short loop per frame.
+
+**What changes for listeners.** Per instance, the events come in the same order as now. Across instances, they used to run instance by instance (A's `wake`, `beforeupdate`, `redraw`, then B's). Now every instance's `beforeupdate` comes before any instance draws, and every `redraw` after they all have. So a `redraw` listener on A that reads B's `valueFrom()` sees B's value for this frame, not the last one. That's better, but it's a change, so it goes in the changelog. Nothing in the API changes.
+
+**Open:**
+
+- **Driving several instances with one call.** A driver with several instances calls `update(time)` on each, which still interleaves reads and writes. A static `ProximityEffect.update(time)` that runs every driven instance as one phased frame would be little more than the shared loop's own call. But it's new API, and it has to decide which instances it covers when a page has two drivers. Suggest 4.3, noting that the code is ready for it.
+
+**Document:**
+
+- API.md, [Several instances](API.md#several-instances): instances on a page share one animation frame, read the page before any of them writes, and cost about what one instance with all the nodes would.
+- API.md, [Events](API.md#events): the order across instances (every `beforeupdate`, then the draws, then every `redraw` and `rest`).
+- API.md, [Driving the effect from outside](API.md#driving-the-effect-from-outside): driven instances aren't part of the shared frame, so calling `update(time)` on several of them costs a forced style recalc (or layout) each.
+- Changelog: the perf fix and the event order across instances.
+
+**Tests** (jsdom, with the stubbed `requestAnimationFrame` the suites already use):
+
+- Several awake instances ask for one rAF per frame, and it's cancelled once they all rest.
+- Reads come before writes: stub the target's `getBoundingClientRect()` and the scroll getters to fail if any node's inline style has changed since the frame began.
+- Two instances on one target read its rect once per read phase.
+- Across instances, every `beforeupdate` comes before any `redraw`. Per instance, the event order is the same as now (the existing suites).
+- An instance paused or destroyed by another's `beforeupdate` listener doesn't draw. One woken by another's `redraw` listener draws in the next frame.
+- One instance with `FPS: 30` doesn't slow another one down.
+- A driven instance is never in the shared frame. Switching `autoUpdate` either way mid-run moves it out or in.
+- An exception in one instance's draw is reported, and the other instances still draw.
+- With one instance the existing suites pass unchanged, and `npm run bench` (1 instance, against `--baseline`) stays within noise.
+
+**Size:** M.
 
 ## Stage 9: the two layout known issues
 
@@ -186,6 +252,7 @@ It can't go before 5.0 (no breaking changes in 4.x), and it can't be deprecated 
 - `steps` (posterise), and per-style parameters (#14). The design notes below stay for 4.3. Stage 3 is designed with them in mind.
 - Reading a missing keyframe from the element's own style (#12).
 - If stage 6 slips: time-based easing and the `FPS` deprecation, together.
+- Shared listeners, `ResizeObserver` and `matchMedia` for several instances (stage 8 measured no gain per frame), and maybe a static `ProximityEffect.update(time)` to drive several instances as one frame.
 - From the further ideas below: pointer velocity, falloff curve, distance metric, several points, spring easing, pluggable outputs, pausing when off-screen, and a Web Animations scrub mode. Points without DOM nodes is probably 5.0.
 
 ## Kept for 5.0
@@ -347,9 +414,9 @@ Open: whether `perspective` and `zIndex` compose (probably the first owner's win
 No API change. Each instance has its own rAF loop ([#start()](../src/ProximityEffect.js#L1457)), seven document/window listeners, a `ResizeObserver` ([line 1400](../src/ProximityEffect.js#L1400)) and a `matchMedia` query. With several instances, each reads then writes in turn. With a `target`, [update()](../src/ProximityEffect.js#L2388) reads `getBoundingClientRect()` after another instance has already written that frame, which forces a fresh layout per instance per frame.
 
 - One loop does every awake instance's reads (scroll, target rects, measurements), then every instance's writes.
-- Shared listeners, `ResizeObserver` and `matchMedia`. Each instance registers with the scheduler and leaves it on `destroy()`.
+- Shared listeners, `ResizeObserver` and `matchMedia`. Each instance registers with the scheduler and leaves it on `destroy()`. **Moved to 4.3:** measuring showed they gain nothing per frame (see stage 8). A shared `ResizeObserver` also needs care: observing an element twice gives no second first report, so the skip-the-first-report logic has to move from the instance to the element.
 - Keep each instance's own sleep/wake: the shared loop runs only while some instance is awake. `FPS` is deprecated (stage 6) and goes in 5.0, so until then a simple per-instance check is enough: don't design around it.
-- Measure with several instances and with one, using `npm run bench` with an extra multi-instance case.
+- Measure with several instances and with one, using `npm run bench` with an extra multi-instance case. Done: see stage 8.
 
 ### 3. Hooks for outside code
 
