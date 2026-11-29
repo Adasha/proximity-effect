@@ -227,6 +227,12 @@ What it shows:
 - API.md, [Driving the effect from outside](API.md#driving-the-effect-from-outside): driven instances aren't part of the shared frame, so calling `update(time)` on several of them costs a forced style recalc (or layout) each.
 - Changelog: the perf fix and the event order across instances.
 
+**Added while building it:**
+
+- The bench timed each instance from its `beforeupdate` to its `redraw` and added them up. With phases, each of those spans covers every instance's draw, so N instances counted about N² draws. It now times the library's rAF callbacks, which is fair to both versions and also counts the reads made before `beforeupdate`. Measured that way (1000 nodes, 20 instances, moving target): 4.0 → 1.5 ms with paint-only styles, 11.8 → 1.5 ms with `width`. One instance is unchanged.
+- A driven `update(time)` still throws its exceptions to the caller rather than reporting them, since there's no other instance to protect.
+- An instance taken out of a frame it had begun (paused, destroyed or switched driver by another's listener) asks for a frame again, so the change that woke it isn't lost: it draws on `resume()`, in the shared loop's next frame, or tells its new driver with `wake`.
+
 **Tests** (jsdom, with the stubbed `requestAnimationFrame` the suites already use):
 
 - Several awake instances ask for one rAF per frame, and it's cancelled once they all rest.

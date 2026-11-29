@@ -92,6 +92,8 @@ The wrapper keeps the instances from overwriting each other, but a node is measu
 
 When an instance takes on an element another instance already uses in the same way, it logs one warning. It only sees instances from the same copy of the module: if the page loads two copies (the ESM and global builds, or a bundler that duplicates the package), they don't see each other.
 
+Instances on a page share one animation frame. Every instance reads the page (the scroll, a `target`'s position) before any of them writes a style, so the page is laid out once a frame however many instances there are, and splitting nodes between instances costs about what one instance with all of them would. The same two-copies caveat applies: each copy of the module has its own frame, so they work side by side but don't share the saving. Instances driven with `autoUpdate: false` aren't part of it (see [Driving the effect from outside](#driving-the-effect-from-outside)).
+
 ## Properties
 
 All read-write properties can also be set through the constructor's `params`. Setting one checks the value first, and throws without changing anything if it isn't allowed.
@@ -426,6 +428,8 @@ myEffect.addEventListener("ready", () => console.log("Ready"));
 | `rest` | The nodes have settled: the loop drew a frame that changed nothing, and nothing is waiting to be drawn. Dispatched after that frame's `redraw`. A followed `target` is still checked every frame, but the effect rests while the target stays still. |
 | `wake` | The loop is drawing again after `rest`, because something changed (the pointer, a setter, a resize). Dispatched before that frame's `beforeupdate`. If the change turns out to move nothing, `rest` follows in the same frame. `pause()` and `resume()` dispatch neither `wake` nor `rest`: see `paused`. With `autoUpdate` off, it's dispatched as soon as something changes, in a microtask (never from inside the setter or event that caused it), so a driver that stopped on `rest` knows to start calling `update()` again. A change made while paused wakes it on `resume()`. |
 
+With several instances, the loop runs one frame for all of them, in phases: first every instance's `reflow`, `wake` and `beforeupdate`, then every instance draws, then every instance's `redraw` and `rest`. Each instance's own events come in the order above. So a `beforeupdate` listener can change any instance before any of them draws, and a `redraw` listener sees every instance's values for this frame. An instance paused or destroyed by another's listener is left out of the rest of that frame, and one woken by a listener draws in the next frame.
+
 Events are plain `Event` objects. They don't bubble (an instance has no parent), can't be cancelled and carry no details. Read what you need from the instance itself, as in this `redraw` listener:
 
 ```javascript
@@ -438,7 +442,7 @@ myEffect.addEventListener("redraw", () => {
 
 ## Driving the effect from outside
 
-Each instance runs its own `requestAnimationFrame` loop. If your page already has one (a GSAP ticker, a game loop, a scheduler that keeps several things in step), set `autoUpdate: false` and call `update(time)` from it, so the effect's frames line up with everything else and nothing runs twice. A driven frame does everything the loop's frame would, events included.
+The instances on a page share one `requestAnimationFrame` loop. If your page already has one (a GSAP ticker, a game loop, a scheduler that keeps several things in step), set `autoUpdate: false` and call `update(time)` from it, so the effect's frames line up with everything else and nothing runs twice. A driven frame does everything the loop's frame would, events included.
 
 The effect still only needs frames while something is changing. To sleep when it's idle, stop calling `update()` on `rest` and start again on `wake`:
 
@@ -461,6 +465,7 @@ Or just call `update()` every frame: a frame with nothing to do costs very littl
 - **Hidden tabs are up to the driver.** The built-in loop stops while the tab is hidden; a driven effect draws whenever it's told to.
 - **`pause()`** still works: `update()` then draws once with no events, as it does with the loop, and `resume()` dispatches `wake` if anything changed meanwhile.
 - **Switching back** with `autoUpdate = true` starts the built-in loop again if the effect isn't resting.
+- **Several driven instances** each draw separately when you call their `update(time)`, so each one after the first reads the page after the one before it has written, and forces a style recalculation (or a layout, with styles such as `width`). Instances on the built-in loop share one frame and avoid this (see [Several instances](#several-instances)).
 
 ## HTML attributes
 
