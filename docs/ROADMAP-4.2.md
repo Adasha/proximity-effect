@@ -1,6 +1,6 @@
 # 4.2 plan
 
-**Status:** agenda set 2026-11-28. Stages 1 (#39), 2 (#40), 3 (#43), 4 (#45), 5 (#48) and 6 (#50) done. Stage 7 cut down to a warning on 2026-11-29, with stacking instances on one node to be discussed after 4.3. 4.2 is about **fixing known issues and letting other code work with the effect**. New effects (colours, `steps`, per-style params and the other ideas below) move to 4.3. No breaking changes.
+**Status:** agenda set 2026-11-28. Stages 1 (#39), 2 (#40), 3 (#43), 4 (#45), 5 (#48), 6 (#50) and 7 (#55) done. Stage 7 was cut down to a warning on 2026-11-29, with stacking instances on one node to be discussed after 4.3. 4.2 is about **fixing known issues and letting other code work with the effect**. New effects (colours, `steps`, per-style params and the other ideas below) move to 4.3. No breaking changes.
 
 As with 4.1, each stage is its own PR into a `release/4.2` branch, with its own tests, types and doc changes.
 
@@ -152,9 +152,14 @@ It can't go before 5.0 (no breaking changes in 4.x), and it can't be deprecated 
 **Document:**
 
 - A known issue in the README, with the wrapper workaround (as Dandelion does): instances sharing an element overwrite each other's `transform`, `filter` and other properties, measure the element with the other's output on it, and on `destroy()` can put back the other's output, or take away a `touch-action` or `perspective-origin` the other still needs.
-- The same in API.md, next to `destroy()`.
+- The same in API.md, in a "Several instances" subsection under the constructor (it's about more than `destroy()`).
 - The warning is best effort: two copies of the module on one page (the ESM and global builds both loaded, or a bundler that duplicates the package) don't see each other's instances.
 - README roadmap: drop "several instances on the same element" from the 4.2 fixes, and list stacking as to be discussed after 4.3.
+
+**Added while building it:**
+
+- The roles are kept apart, so an element only clashes with another instance's use of it in the same role. Otherwise the wrapper workaround itself would warn: one instance's node (the wrapper) is the other's `perspectiveOrigin` parent.
+- A constructor that throws after taking on its nodes (a bad `touchDrag` or `perspectiveOrigin`) left them recorded, so the next valid instance on them warned. It now destroys itself before rethrowing.
 
 **Tests:**
 
