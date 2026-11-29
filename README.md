@@ -353,8 +353,8 @@ Any browser that supports ES2022: Chrome and Edge 93+, Firefox 92+, Safari 15.4+
 ## Known issues
 
 - Only CSS properties that take a single number can be animated, so colours and other multi-value properties can't be used yet (planned for 4.3). Until then, animate a custom property such as `--proximity` and mix colours from it in CSS (see [Custom properties](docs/API.md#custom-properties)).
-- If an element containing a `position: fixed` element is given an animated `filter`, the fixed element can be measured slightly out of place, since the browser positions it relative to the filtered one.
-- When a style changes the elements' size (such as a custom `width`), a size change made by something else in the very same frame isn't noticed until the next scroll, resize or `setCenterPoints()`.
+- A `filter` on an element makes it the containing block for any `position: fixed` element inside it, so animating `filter` on an element (such as a wrapper) that contains a fixed node moves that node. The node is first measured before the filter is written, so its centre is out until the next scroll or resize. Give the element a filter in your CSS from the start, such as `filter: blur(0)`, so the node is already in its place when it's measured, or call `setCenterPoints()` after the first frame.
+- When a custom property style resizes a node (because the page lays out with it), a size change that other code makes to the same node in the same frame isn't noticed until the next scroll, resize or `setCenterPoints()`. Call `setCenterPoints()` after changing it.
 - Two instances on the same elements overwrite each other's styles, and the second logs a warning. Give each instance its own elements, for example by wrapping the nodes for one of them (see [Several instances](docs/API.md#several-instances)). Stacking instances on the same elements is to be looked at after 4.3.
 
 ## Development

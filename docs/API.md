@@ -257,7 +257,7 @@ While paused, it draws once with no events, in both modes. It does nothing once 
 
 #### `setCenterPoints()`
 
-Measures every node's centre now. The instance already measures again after scrolling and resizing, after the nodes or the page change size, after `nodes` changes, and when the tab becomes visible, so this is only needed when nodes move in a way it can't detect, such as a CSS animation of their position.
+Measures every node's centre now. The instance already measures again after scrolling and resizing, after the nodes or the page change size (including a node's padding or border), after `nodes` changes, and when the tab becomes visible, so this is only needed when nodes move in a way it can't detect, such as a CSS animation of their position.
 
 ### Node data methods
 

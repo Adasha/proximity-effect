@@ -27,6 +27,8 @@ All notable changes to this project are documented here. The format is based on 
 ### Fixed
 
 - `destroy()`, and dropping nodes from `nodes`, no longer throw away inline styles your own code set on the nodes after the instance was created. Each node gets its original value back only for the properties the effect set (the animated properties, plus `z-index` and `touch-action` if it set them), and its other inline styles are left alone. A property that both your code and the effect set still goes back to the value it had when the instance was created.
+- A change to a node's padding or border made by other code is now noticed, and the nodes are measured again. Before, only changes to its content size were.
+- With a style that changes the nodes' size (such as a custom `width`), a size change that other code made to a node in the same frame as the effect was missed until the next scroll or resize. Now it's noticed. The cost is one remeasure each time the nodes stop easing, about 15 ms with 1000 nodes animating `width`, on a frame where the effect has nothing left to draw. A custom property style still skips its own size changes, since it isn't taken off while measuring.
 
 ## [4.1.0] - 2026-11-22
 
