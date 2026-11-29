@@ -2091,7 +2091,7 @@ export default class ProximityEffect extends EventTarget
         if (!this.#warnedShared && [...users].some(user => user!==this))
         {
             this.#warnedShared = true;
-            console.warn("ProximityEffect: another instance already uses this element, so the two will overwrite each other's styles. Give each instance its own elements, for example by wrapping the nodes for one of them.", element);
+            console.warn("ProximityEffect: another instance already uses this element, so the two will overwrite each other's styles. Give each instance its own elements, for example by wrapping the nodes for one of them. Put the styles that move or resize the box (such as transform) on the inner elements, since the inner ones are measured with the wrapper's transform applied.", element);
         }
         users.add(this);
     }
