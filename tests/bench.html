@@ -27,6 +27,19 @@ const instances = Number(query.get("instances") ?? 1);
 const useTarget = query.get("target")==="1";
 const lib       = query.get("lib") ?? "../src/ProximityEffect.js";
 
+// Time the library's animation frames without changing it: every rAF callback
+// it asks for is timed, including any style recalc or layout its reads force.
+// frameUpdateMs sums them over a frame, however many instances there are and
+// whether they share a frame or each run their own.
+const ownFrame = requestAnimationFrame.bind(window);
+let frameUpdateMs = 0;
+window.requestAnimationFrame = (callback) => ownFrame((time) =>
+{
+    const t = performance.now();
+    callback(time);
+    frameUpdateMs += performance.now()-t;
+});
+
 const { default: ProximityEffect } = await import(lib);
 
 const grid = document.getElementById("grid");
@@ -68,7 +81,7 @@ for (let k=0; k<instances; k++)
 await Promise.all(pes.map(pe => new Promise(resolve => pe.addEventListener("ready", resolve, { once: true }))));
 
 
-const frame  = () => new Promise(requestAnimationFrame);
+const frame  = () => new Promise(ownFrame);
 const wait   = ms => new Promise(resolve => setTimeout(resolve, ms));
 const median = list => [...list].sort((a, b) => a-b)[Math.floor(list.length/2)];
 const p95    = list => [...list].sort((a, b) => a-b)[Math.floor(list.length*0.95)];
@@ -87,15 +100,11 @@ function pointAt(i)
     document.dispatchEvent(new PointerEvent("pointermove", { clientX: cx + Math.cos(a)*250, clientY: cy + Math.sin(a)*250, isPrimary: true, pointerType: "mouse" }));
 }
 
-// count and time the instances' work without changing the library. Each
-// instance's draw is timed from its 'beforeupdate' to its 'redraw', which
-// takes in any layout its reads force; updateMs sums them over a frame.
-let updates = 0, updateMs = [], reflowMs = [], frameUpdateMs = 0;
+// count the instances' draws, and time their remeasuring
+let updates = 0, updateMs = [], reflowMs = [];
 for (const pe of pes)
 {
-    let start = 0;
-    pe.addEventListener("beforeupdate", () => { start = performance.now(); });
-    pe.addEventListener("redraw", () => { frameUpdateMs += performance.now()-start; updates++; });
+    pe.addEventListener("redraw", () => { updates++; });
     const setCenterPoints = pe.setCenterPoints;
     pe.setCenterPoints = function() { const t = performance.now(); setCenterPoints.call(this); reflowMs.push(performance.now()-t); };
 }

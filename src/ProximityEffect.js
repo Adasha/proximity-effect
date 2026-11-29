@@ -62,6 +62,34 @@ const USERS = Object.freeze({
     originParent: new WeakMap(),
 });
 
+// One frame's layout reads, shared by every instance in a read phase, so the
+// page is read once however many instances there are: the page scroll, and
+// the centre of each target element. Each is read the first time it's asked for.
+function frameReads()
+{
+    let scroll = null;
+    const centers = new Map();
+    return {
+        scroll: () => scroll ??= { x: window.scrollX, y: window.scrollY },
+        center(el)
+        {
+            let center = centers.get(el);
+            if (!center)
+            {
+                const b = el.getBoundingClientRect();
+                center = { x: (b.left + b.right)*0.5, y: (b.top + b.bottom)*0.5 };
+                centers.set(el, center);
+            }
+            return center;
+        },
+    };
+}
+
+// an exception in one instance's part of the shared frame is reported, and the others still draw
+const reportFrameError = (err) => typeof reportError==="function"
+    ? reportError(err)
+    : queueMicrotask(() => { throw err; });
+
 // the public node data fields, each read as a copy (see getNodeData)
 const point = (p) => p && { x: p.x, y: p.y };
 const NODE_DATA = Object.freeze({
@@ -110,6 +138,13 @@ export default class ProximityEffect extends EventTarget
     // same time still moves, and the effect doesn't rest before it arrives
     #MIN_FRAME              = 1;
 
+    // One animation frame for every instance on the page (from this copy of
+    // the module): the instances due a frame, in the order they asked for one,
+    // and the pending requestAnimationFrame. Driven instances never join it.
+    static #due = new Set();
+    static #frameId = null;
+    static #onFrame = (timestamp) => ProximityEffect.#sharedFrame(timestamp);
+
 
     #globalParams = {};
     #pointer = null;
@@ -128,7 +163,6 @@ export default class ProximityEffect extends EventTarget
     #abort = new AbortController();
     #shadowRoots = new Map();
     #resizeObserver = null;
-    #frameId = null;
     // the last frame the FPS limit let through; kept across rests
     #lastFrameTime;
     // the clock time of the last frame drawn since the effect woke, for the
@@ -171,7 +205,6 @@ export default class ProximityEffect extends EventTarget
     #onResize       = (entries) => this.#resized(entries);
     #onScroll       = (evt) => this.#scrolled(evt);
     #onVisibility   = () => this.#visibilityChange();
-    #onFrame        = (timestamp) => this.#frame(timestamp);
 
 
 
@@ -1684,9 +1717,10 @@ export default class ProximityEffect extends EventTarget
                 queueMicrotask(() => this.#queuedWake());
             }
         }
-        else if (this.#frameId===null && document.visibilityState!=="hidden")
+        else if (document.visibilityState!=="hidden")
         {
-            this.#frameId = requestAnimationFrame(this.#onFrame);
+            ProximityEffect.#due.add(this);
+            ProximityEffect.#frameId ??= requestAnimationFrame(ProximityEffect.#onFrame);
         }
     }
 
@@ -1788,81 +1822,198 @@ export default class ProximityEffect extends EventTarget
 
     #stop()
     {
-        if (this.#frameId!==null)
+        const due = ProximityEffect.#due;
+        if (due.delete(this) && due.size===0 && ProximityEffect.#frameId!==null)
         {
-            cancelAnimationFrame(this.#frameId);
-            this.#frameId = null;
+            cancelAnimationFrame(ProximityEffect.#frameId);
+            ProximityEffect.#frameId = null;
         }
     }
 
 
 
-    // the one animation clock; FPS throttles it rather than running a second timer
-    #frame(timestamp)
+    // The one animation clock for every instance. The due set is taken and
+    // cleared first, so an instance that asks for a frame while this one runs
+    // gets the next.
+    static #sharedFrame(timestamp)
     {
-        this.#frameId = null;
-
-        const fps = this.FPS;
-        const due = !fps || this.#lastFrameTime===undefined
-            // 1ms tolerance, so 30fps on a 60Hz screen draws every other frame
-            || timestamp - this.#lastFrameTime >= 1000/fps - 1;
-
-        if (!due)
-        {
-            this.#schedule();
-            return;
-        }
-
-        this.#lastFrameTime = timestamp;
-        this.#runFrame(timestamp);
+        ProximityEffect.#frameId = null;
+        const due = [...ProximityEffect.#due];
+        ProximityEffect.#due.clear();
+        ProximityEffect.#runFrames(due, timestamp, false);
     }
 
 
 
-    // One whole frame: remeasure if asked, dispatch the loop events and draw.
-    // Run by the animation loop, or by update(time) when autoUpdate is off.
-    #runFrame(time)
+    // One frame for several instances, in phases, each phase for all of them
+    // before the next, so every instance reads the page before any of them
+    // writes to it, and the page is laid out once however many there are:
+    //   1. begin: the FPS check, then remeasure if asked ('reflow')
+    //   2. read: the point, to see whether the frame is idle
+    //   3. before: 'wake' and 'beforeupdate'
+    //   4. read again, since those listeners may have changed the point or the page
+    //   5. write: draw
+    //   6. after: 'redraw' and 'rest', and ask for the next frame
+    // Idle instances skip 3 to 5. Run by the shared loop, and by a driven
+    // update(time) for one instance, whose exceptions go to its caller.
+    static #runFrames(instances, time, driven)
     {
-        const awake = this.#awake;
+        const report = driven ? (err) => { throw err; } : reportFrameError;
+
+        // One phase for each instance still in the frame. One that a listener
+        // paused, destroyed or switched to the other driver leaves it, and one
+        // that throws is reported and dropped, so the others still draw.
+        const phase = (frames, step) => frames.filter(frame =>
+        {
+            if (!frame.fx.#inFrame(driven))
+            {
+                frame.fx.#leftFrame();
+                return false;
+            }
+            try
+            {
+                return step(frame)!==false;
+            }
+            catch (err)
+            {
+                report(err);
+                return false;
+            }
+        });
+
+        // a listener in this phase can take a later instance out before it begins
+        let frames = instances.map(fx => ({ fx, time, awake: false, moved: false, idle: false, point: null }));
+        frames = frames.filter(frame =>
+        {
+            try
+            {
+                return frame.fx.#inFrame(driven) && frame.fx.#beginFrame(frame, driven);
+            }
+            catch (err)
+            {
+                report(err);
+                return false;
+            }
+        });
+
+        const reads = frameReads();
+        frames = phase(frames, frame => frame.fx.#checkIdle(frame, reads));
+        frames = phase(frames, frame => frame.idle || frame.fx.#beforeDraw());
+        const again = frameReads();
+        frames = phase(frames, frame => frame.idle || frame.fx.#readForDraw(frame, again));
+        frames = phase(frames, frame => frame.idle || frame.fx.#drawFrame(frame));
+        phase(frames, frame => frame.fx.#endFrame(frame));
+    }
+
+
+
+    // whether this instance still takes part in a frame run by the shared loop or a driver
+    #inFrame(driven)
+    {
+        return !this.#destroyed && !this.#paused && this.autoUpdate!==driven;
+    }
+
+
+
+    // Taken out of a frame it had begun (paused, destroyed or switched driver
+    // by a listener). Whatever woke it is still waiting, so it asks again: on
+    // resume, from the shared loop, or with 'wake' to its driver.
+    #leftFrame()
+    {
+        this.#start();
+    }
+
+
+
+    // Phase 1. In the shared loop, FPS throttles the one clock rather than
+    // running a second timer; a driver sets its own rate. Then remeasure if
+    // asked. Returns false if this instance's frame isn't due yet.
+    #beginFrame(frame, driven)
+    {
+        if (!driven)
+        {
+            const fps = this.FPS,
+                  due = !fps || this.#lastFrameTime===undefined
+                // 1ms tolerance, so 30fps on a 60Hz screen draws every other frame
+                || frame.time - this.#lastFrameTime >= 1000/fps - 1;
+            if (!due)
+            {
+                this.#schedule();
+                return false;
+            }
+            this.#lastFrameTime = frame.time;
+        }
+
+        frame.awake = this.#awake;
         this.#awake = false;
         // marks from earlier frames have already been reported, if they resized anything
         this.#ownResizes.clear();
 
-        let moved = false;
         if (this.#needsMeasure || (this.#measureWhenSettled && !this.#changed))
         {
-            moved = this.#measure(this.#nodeData);
+            frame.moved = this.#measure(this.#nodeData);
         }
         else if (this.#needsPinnedMeasure)
         {
-            moved = this.#measure(this.#pinnedToMeasure());
+            frame.moved = this.#measure(this.#pinnedToMeasure());
         }
-        if (moved)
+        if (frame.moved)
         {
             this.dispatchEvent(new Event("reflow"));
         }
+        return true;
+    }
 
-        // A resting effect with nothing new has nothing to draw: the loop only
-        // runs such a frame to follow a target that hasn't moved, and a driver
-        // may call update() every frame
-        const idle = !awake && !moved && !this.#changed && this.#atRest
-            && (!this.#followingTarget() || this.#samePoint(this.#targetPoint(), this.#lastTargetPoint));
-        if (!idle)
+
+
+    // Phase 2. A resting effect with nothing new has nothing to draw: the loop
+    // only runs such a frame to follow a target that hasn't moved, and a
+    // driver may call update() every frame.
+    #checkIdle(frame, reads)
+    {
+        frame.idle = !frame.awake && !frame.moved && !this.#changed && this.#atRest
+            && (!this.#followingTarget() || this.#samePoint(this.#targetPoint(reads), this.#lastTargetPoint));
+    }
+
+
+
+    // Phase 3. Outside code gets its turn before the frame is drawn, so
+    // changes it makes now (updateStyle(), setCoords()) show in this frame.
+    #beforeDraw()
+    {
+        if (this.#atRest)
         {
-            if (this.#atRest)
-            {
-                this.#atRest = false;
-                this.dispatchEvent(new Event("wake"));
-            }
-            // outside code gets its turn before the frame is drawn, so changes
-            // it makes now (updateStyle(), setCoords()) show in this frame
-            this.dispatchEvent(new Event("beforeupdate"));
-            if (this.#destroyed)
-            {
-                return;
-            }
-            this.#draw(this.#timeStep(time));
-            this.#lastDrawTime = time;
+            this.#atRest = false;
+            this.dispatchEvent(new Event("wake"));
+        }
+        this.dispatchEvent(new Event("beforeupdate"));
+    }
+
+
+
+    // Phase 4. Node centres follow the page scroll; the point is read for drawing.
+    #readForDraw(frame, reads)
+    {
+        this.#followScroll(reads.scroll());
+        frame.point = this.#targetPoint(reads);
+    }
+
+
+
+    // phase 5
+    #drawFrame(frame)
+    {
+        this.#draw(this.#timeStep(frame.time), frame.point);
+        this.#lastDrawTime = frame.time;
+    }
+
+
+
+    // Phase 6
+    #endFrame(frame)
+    {
+        if (!frame.idle)
+        {
             this.dispatchEvent(new Event("redraw"));
             if (this.#destroyed)
             {
@@ -1886,8 +2037,6 @@ export default class ProximityEffect extends EventTarget
             this.#schedule();
         }
     }
-
-
 
     // The ms since the last frame drawn in this awake run. The frame that wakes
     // the effect has nothing to measure from (the gap since it rested can be
@@ -2206,10 +2355,10 @@ export default class ProximityEffect extends EventTarget
 
     // A page scroll moves every node that isn't fixed or sticky by exactly the
     // scroll distance, so their centres are shifted rather than remeasured.
-    #followScroll()
+    #followScroll(scroll = { x: window.scrollX, y: window.scrollY })
     {
-        const dx = window.scrollX - this.#scrollX,
-              dy = window.scrollY - this.#scrollY;
+        const dx = scroll.x - this.#scrollX,
+              dy = scroll.y - this.#scrollY;
 
         if (dx===0 && dy===0)
         {
@@ -2590,8 +2739,9 @@ export default class ProximityEffect extends EventTarget
 
 
 
-    // the point being tracked: manual coords, then target, then pointer
-    #targetPoint()
+    // The point being tracked: manual coords, then target, then pointer. The
+    // page is read through reads, so instances in one frame share the reads.
+    #targetPoint(reads = frameReads())
     {
         if (this.#reducedToRest())
         {
@@ -2603,24 +2753,22 @@ export default class ProximityEffect extends EventTarget
         }
         if (this.target)
         {
-            const b = this.target.getBoundingClientRect();
-            return {
-                x: (b.left + b.right)*0.5,
-                y: (b.top + b.bottom)*0.5
-            };
+            return reads.center(this.target);
         }
-        return this.#pointer ?? this.#heldPoint();
+        return this.#pointer ?? this.#heldPoint(reads);
     }
 
 
 
     // the held point in viewport coordinates, at the current page scroll
-    #heldPoint()
+    #heldPoint(reads = frameReads())
     {
-        return this.#held && {
-            x: this.#held.x - window.scrollX,
-            y: this.#held.y - window.scrollY
-        };
+        if (!this.#held)
+        {
+            return null;
+        }
+        const scroll = reads.scroll();
+        return { x: this.#held.x - scroll.x, y: this.#held.y - scroll.y };
     }
 
 
@@ -2798,25 +2946,25 @@ export default class ProximityEffect extends EventTarget
         }
         if (this.autoUpdate || this.#paused)
         {
-            this.#draw(this.#NOMINAL_FRAME);
+            const reads = frameReads();
+            this.#followScroll(reads.scroll());
+            this.#draw(this.#NOMINAL_FRAME, this.#targetPoint(reads));
         }
         else if (this.#ready)
         {
-            this.#runFrame(time ?? performance.now());
+            ProximityEffect.#runFrames([this], time ?? performance.now(), true);
         }
     }
 
 
 
-    // Work out each node's distance from the target, ease it and write its
-    // styles. dt is the frame's time step in ms, for easing by time.
-    #draw(dt)
+    // Work out each node's distance from the point, ease it and write its
+    // styles. dt is the frame's time step in ms, for easing by time. Nothing
+    // here reads the page: the caller has read the point and followed the
+    // page scroll first, and node centres are measured separately and cached.
+    #draw(dt, point)
     {
-        // the layout reads (page scroll, a target's position) happen before any
-        // style is written; node centres are measured separately and cached
-        this.#followScroll();
-        const point   = this.#targetPoint(),
-              groups  = this.#styleGroups,
+        const groups  = this.#styleGroups,
               rewrite = this.#needsRewrite,
               { invert, tolerance, direction, zIndex, perspective, scaleEffect } = this.#globalParams,
               // worked out once a frame, not once a node

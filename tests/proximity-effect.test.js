@@ -3157,3 +3157,258 @@ describe("instances sharing an element", () =>
         expect(warn).not.toHaveBeenCalled();
     });
 });
+
+
+
+// Every instance on the page shares one animation frame, run in phases: all
+// of them read the page before any of them writes to it.
+describe("one frame for every instance", () =>
+{
+    // log each instance's loop events as "name:event"
+    function logEvents(log, entries)
+    {
+        for (const [name, pe] of Object.entries(entries))
+        {
+            for (const type of ["wake", "beforeupdate", "redraw", "rest"])
+            {
+                pe.addEventListener(type, () => log.push(`${name}:${type}`));
+            }
+        }
+    }
+
+    // the frame after ready draws the nodes for the first time; the next finds nothing changed
+    function settleFrames()
+    {
+        step();
+        step();
+    }
+
+    it("asks for one animation frame for all the awake instances, and cancels it once they all rest", async () =>
+    {
+        const all = [0, 1, 2].map(i => create(makeNode(i*20, 0), { attack: 0.5 }));
+        all.forEach(pe => pe.addStyle("translateX", [0, 100]));
+        await settle();
+        expect(frames.size).toBe(1);
+        movePointer(0, 0);
+        for (let i=0; i<40 && frames.size>0; i++)
+        {
+            step();
+            expect(frames.size).toBeLessThanOrEqual(1);
+        }
+        expect(all.every(pe => pe.resting)).toBe(true);
+        expect(frames.size).toBe(0);
+
+        // pausing all but one keeps the frame; pausing the last cancels it
+        movePointer(500, 0);
+        all[0].pause();
+        all[1].pause();
+        expect(frames.size).toBe(1);
+        all[2].pause();
+        expect(frames.size).toBe(0);
+    });
+
+    it("reads the page scroll and the target before any instance writes a style", async () =>
+    {
+        const nodes  = [makeNode(0, 0), makeNode(20, 0), makeNode(40, 0), makeNode(60, 0)],
+              target = makeNode(0, 0);
+        create(nodes.slice(0, 2), { target, attack: 0.5 }).addStyle("translateX", [0, 100]);
+        create(nodes.slice(2), { attack: 0.5 }).addStyle("translateX", [0, 100]);
+        create(makeNode(80, 0), { target, attack: 0.5, pointerLeave: "hold" }).addStyle("translateX", [0, 100]);
+        await settle();
+        movePointer(0, 0);
+
+        const styles = () => nodes.map(node => node.style.cssText);
+        let start = styles(), reads = 0, late = 0;
+        const check = () =>
+        {
+            reads++;
+            if (styles().some((css, i) => css!==start[i]))
+            {
+                late++;
+            }
+        };
+        const box = target.getBoundingClientRect;
+        target.getBoundingClientRect = () => { check(); return box(); };
+        vi.spyOn(window, "scrollX", "get").mockImplementation(() => { check(); return 0; });
+        vi.spyOn(window, "scrollY", "get").mockImplementation(() => { check(); return 0; });
+
+        for (let i=0; i<5; i++)
+        {
+            start = styles();
+            step();
+        }
+        expect(reads).toBeGreaterThan(0);
+        expect(nodes.every(node => node.style.transform!=="")).toBe(true);
+        expect(late).toBe(0);
+    });
+
+    it("reads a target shared by two instances once per read phase", async () =>
+    {
+        const target = makeNode(0, 0), node = makeNode(0, 0);
+        const a = create(node, { target }),
+              b = create(makeNode(20, 0), { target });
+        a.addStyle("translateX", [0, 100]);
+        b.addStyle("translateX", [0, 100]);
+        await settle();
+        settleFrames();
+        expect(a.resting && b.resting).toBe(true);
+
+        const box = vi.spyOn(target, "getBoundingClientRect");
+        // resting, following a still target: one read to see that it hasn't moved
+        step();
+        expect(box).toHaveBeenCalledTimes(1);
+
+        // once it moves, one more read to draw with
+        box.mockClear();
+        box.mockReturnValue(boxAt(30, 0));
+        step();
+        expect(box).toHaveBeenCalledTimes(2);
+        expect(a.distanceFrom(node)).not.toBe(0);
+    });
+
+    it("dispatches every instance's beforeupdate before any draws, and every redraw after", async () =>
+    {
+        const a = create(makeNode(0, 0), { attack: 0.5 }),
+              b = create(makeNode(20, 0), { attack: 0.5 });
+        a.addStyle("translateX", [0, 100]);
+        b.addStyle("translateX", [0, 100]);
+        await settle();
+        settleFrames();
+        const log = [];
+        logEvents(log, { a, b });
+
+        // a redraw listener sees the other instance's value for this frame
+        const seen = [];
+        a.addEventListener("redraw", () => seen.push(b.valueFromIndex(0)));
+
+        movePointer(0, 0);
+        step();
+        expect(log).toEqual(["a:wake", "a:beforeupdate", "b:wake", "b:beforeupdate", "a:redraw", "b:redraw"]);
+        expect(seen).toEqual([b.valueFromIndex(0)]);
+        expect(seen[0]).not.toBeUndefined();
+    });
+
+    it("leaves out an instance another one's listener pauses or destroys, and draws it once resumed", async () =>
+    {
+        const nodes = [makeNode(0, 0), makeNode(20, 0), makeNode(40, 0)];
+        const [a, b, c] = nodes.map(node => create(node));
+        [a, b, c].forEach(pe => pe.addStyle("translateX", [0, 100]));
+        await settle();
+        settleFrames();
+        const log = [];
+        logEvents(log, { a, b, c });
+        a.addEventListener("beforeupdate", () => { b.pause(); c.destroy(); }, { once: true });
+
+        movePointer(0, 0);
+        step();
+        // b is paused before its turn in the same phase
+        expect(log).toEqual(["a:wake", "a:beforeupdate", "a:redraw"]);
+        expect(a.distanceFrom(nodes[0])).toBe(0);
+        expect(b.distanceFrom(nodes[1])).toBe(1);
+
+        b.resume();
+        step();
+        expect(b.distanceFrom(nodes[1])).not.toBe(1);
+    });
+
+    it("draws an instance another's redraw listener wakes in the next frame", async () =>
+    {
+        const nodeB = makeNode(20, 0);
+        const a = create(makeNode(0, 0)),
+              b = create(nodeB);
+        a.addStyle("translateX", [0, 100]);
+        b.addStyle("translateX", [0, 100]);
+        await settle();
+        settleFrames();
+        expect(a.resting && b.resting).toBe(true);
+        const log = [];
+        logEvents(log, { a, b });
+        a.addEventListener("redraw", () => b.setCoords(20, 0), { once: true });
+
+        a.setCoords(0, 0);
+        step();
+        expect(log).toEqual(["a:wake", "a:beforeupdate", "a:redraw"]);
+        expect(frames.size).toBe(1);
+        // b asked for this frame first; a is still settling
+        step();
+        expect(log.slice(3, 6)).toEqual(["b:wake", "b:beforeupdate", "a:beforeupdate"]);
+        expect(b.distanceFrom(nodeB)).toBe(0);
+    });
+
+    it("doesn't let one instance's FPS slow another down", async () =>
+    {
+        const slow = create(makeNode(0, 0), { attack: 0.1, FPS: 30 }),
+              fast = create(makeNode(20, 0), { attack: 0.1 });
+        await settle();
+        settleFrames();
+        let slowFrames = 0, fastFrames = 0;
+        slow.addEventListener("redraw", () => slowFrames++);
+        fast.addEventListener("redraw", () => fastFrames++);
+        slow.setCoords(0, 0);
+        fast.setCoords(20, 0);
+        for (let i=0; i<6; i++)
+        {
+            step(1000/60);
+        }
+        expect(fastFrames).toBe(6);
+        expect(slowFrames).toBe(3);
+    });
+
+    it("never runs a driven instance in the shared frame, and moves one in or out when autoUpdate changes", async () =>
+    {
+        const driven = create(makeNode(0, 0), { attack: 0.5, autoUpdate: false }),
+              looped = create(makeNode(20, 0), { attack: 0.5 });
+        await settle();
+        let drivenFrames = 0, loopedFrames = 0;
+        driven.addEventListener("redraw", () => drivenFrames++);
+        looped.addEventListener("redraw", () => loopedFrames++);
+
+        movePointer(0, 0);
+        step();
+        step();
+        expect([drivenFrames, loopedFrames]).toEqual([0, 2]);
+        driven.update(32);
+        expect(drivenFrames).toBe(1);
+
+        // switched mid-run, each way
+        driven.autoUpdate = true;
+        looped.autoUpdate = false;
+        step();
+        expect([drivenFrames, loopedFrames]).toEqual([2, 2]);
+
+        // the one left driven was the only one awake, so the frame is cancelled
+        driven.autoUpdate = false;
+        expect(frames.size).toBe(0);
+    });
+
+    it("reports an exception in one instance's frame and still draws the others", async () =>
+    {
+        const report = vi.fn();
+        vi.stubGlobal("reportError", report);
+        const bad = makeNode(0, 0), good = makeNode(20, 0);
+        create(bad).addStyle("translateX", [0, 100]);
+        create(good).addStyle("translateX", [0, 100]);
+        await settle();
+
+        const error = new Error("boom");
+        Object.defineProperty(bad, "style", { configurable: true, get: () => { throw error; } });
+        movePointer(0, 0);
+        step();
+        delete bad.style;
+        expect(report).toHaveBeenCalledExactlyOnceWith(error);
+        expect(good.style.transform).not.toBe("");
+    });
+
+    it("throws a driven instance's exception from update(time)", async () =>
+    {
+        const node = makeNode(0, 0);
+        const pe = create(node, { autoUpdate: false });
+        pe.addStyle("translateX", [0, 100]);
+        await settle();
+        const error = new Error("boom");
+        Object.defineProperty(node, "style", { configurable: true, get: () => { throw error; } });
+        pe.setCoords(0, 0);
+        expect(() => pe.update(16)).toThrow(error);
+        delete node.style;
+    });
+});

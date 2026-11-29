@@ -16,6 +16,8 @@ All notable changes to this project are documented here. The format is based on 
 
 ### Changed
 
+- Instances on a page share one animation frame, and every instance reads the page before any of them writes, so the page is laid out once a frame instead of once per instance. With 20 instances following a moving target, a frame's script time drops from about 4 ms to 1.5 ms with paint-only styles, and from about 12 ms to 1.5 ms with a style that changes layout, such as `width`. One instance costs the same as before. Instances driven with `autoUpdate: false` aren't part of the shared frame.
+- With several instances, their events now come in phases: every instance's `beforeupdate` before any of them draws, then every `redraw` and `rest`. Before, each instance ran its whole frame in turn. A `redraw` listener that reads another instance's values now gets that frame's, not the one before. Each instance's own events come in the same order as before. An exception in one instance's frame is reported and no longer stops the others drawing.
 - An instance that takes on an element another instance already uses (a node, an element passed as `touchDrag`, or the parent it sets `perspective-origin` on) logs one console warning. The two instances overwrite each other's styles, as before. Give each its own elements, for example by wrapping the nodes for one of them.
 
 ### Deprecated
