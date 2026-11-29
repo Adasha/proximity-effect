@@ -173,7 +173,7 @@ export default class ProximityEffect extends EventTarget
     #needsMeasure = false;
     #needsPinnedMeasure = false;
     #measureWhenSettled = false;
-    #ownResizes = new Set();
+    #customResizes = new Set();
     #sizeReported = new WeakSet();
     #scrollX = 0;
     #scrollY = 0;
@@ -1679,11 +1679,12 @@ export default class ProximityEffect extends EventTarget
 
 
 
+    // by border box, so outside padding and border changes are seen too
     #observe(nodes)
     {
         for (const node of nodes)
         {
-            this.#resizeObserver?.observe(node);
+            this.#resizeObserver?.observe(node, { box: "border-box" });
         }
     }
 
@@ -1770,27 +1771,34 @@ export default class ProximityEffect extends EventTarget
 
 
     // The observer reports after layout, in the same frame as the writes that
-    // caused it. Size changes the effect made itself can't move the centres,
-    // since #measure takes its styles off first, so only other changes count.
+    // caused it. It gives one entry per element, so the effect's own size
+    // changes can't be told apart from other code's in the same frame: both
+    // count, and the remeasure waits until the nodes settle, so a size-changing
+    // effect is measured once each time it goes still. #measure takes the
+    // effect's styles off first, so that measure can't report a change of its
+    // own. Custom properties are the exception: they're left on while
+    // measuring, so counting their resizes could measure, move and ease again
+    // in a loop. Nodes they resized are skipped for that frame, which misses
+    // other code resizing the same node in it.
     // An element's first report is just its size when observing began; it was
     // measured then (in #init, or after nodes changed), so it's skipped.
     #resized(entries)
     {
-        let external = false;
+        let changed = false;
         for (const { target } of entries)
         {
             if (!this.#sizeReported.has(target))
             {
                 this.#sizeReported.add(target);
             }
-            else if (!this.#ownResizes.has(target))
+            else if (!this.#customResizes.has(target))
             {
-                external = true;
+                changed = true;
             }
         }
-        this.#ownResizes.clear();
+        this.#customResizes.clear();
 
-        if (external && this.#ready && !this.#destroyed)
+        if (changed && this.#ready && !this.#destroyed)
         {
             // sizes can change every frame (the page reflowing around nodes the
             // effect resizes, images loading), so measure once things settle
@@ -1947,8 +1955,7 @@ export default class ProximityEffect extends EventTarget
         frame.awake = this.#awake;
         this.#awake = false;
         // marks from earlier frames have already been reported, if they resized anything
-        this.#ownResizes.clear();
-
+        this.#customResizes.clear();
         if (this.#needsMeasure || (this.#measureWhenSettled && !this.#changed))
         {
             frame.moved = this.#measure(this.#nodeData);
@@ -3095,14 +3102,11 @@ export default class ProximityEffect extends EventTarget
             if (group.custom)
             {
                 style.setProperty(group.rule, value);
+                this.#customResizes.add(data.node);
             }
             else
             {
                 style[group.rule] = value;
-            }
-            if (group.resizes)
-            {
-                this.#ownResizes.add(data.node);
             }
         }
 

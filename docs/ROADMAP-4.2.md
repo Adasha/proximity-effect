@@ -249,8 +249,22 @@ What it shows:
 
 ## Stage 9: the two layout known issues
 
-- **Size change made elsewhere in the same frame** ([README.md:342](../README.md#L342)). Find out why the `ResizeObserver` misses it (probably the instance's own measuring pass hides it), and fix it if that's cheap. Otherwise keep it listed.
-- **`position: fixed` inside a filtered node** ([README.md:341](../README.md#L341)). That's how browsers place fixed elements inside a filter. See whether taking `filter` off while measuring fixes it without adding a layout. If not, keep it listed with the workaround.
+Both were looked at in headless Chrome on 2026-11-29. The size change is fixed, apart from custom properties. The filter one stays listed, with clearer wording and a workaround.
+
+**Size change made elsewhere in the same frame** ([README.md](../README.md#known-issues)).
+
+- **Why it's missed.** The effect marks each node it resizes (`#ownResizes`), and [#resized()](../src/ProximityEffect.js) skips reports for marked nodes, since `#measure` takes the effect's styles off first. The `ResizeObserver` gives one entry per element per frame, so when other code resizes the same node in that frame, its change is skipped with the effect's. In the test page, other code widening node 0 in the effect's `redraw` left node 1's stored centre at 136 while it sat at 192, until the next trigger. The same change one frame later was caught.
+- **Fixed, at a cost that's fine.** The effect's own resizes now count too, and the remeasure still waits until the nodes settle, so a size-changing effect is measured once each time it goes still. That's about 15 ms for 1000 nodes animating `width`, taking that frame from about 17 ms to 33 ms. It's the first frame with nothing left to draw, so only other animation on the page could show it, and pages where the effect's resizing changes the page's size already paid for it.
+- **Except custom properties.** They're left on while measuring, so if the page lays out with one, counting its resizes could measure, move and ease again in a loop. Nodes a custom property resized are still skipped for that frame (`#customResizes`), so the same-frame case stays listed for them, with the workaround: call `setCenterPoints()` after changing a node's size.
+- **Found on the way, and fixed.** The nodes were observed by content box, so other code changing a node's padding or border, which moves the nodes after it, was never noticed, in any frame. They're observed by border box now (`observe(node, { box: "border-box" })`), which catches it, and costs nothing more. The page (`document.documentElement`) is still observed by content box.
+
+**`position: fixed` inside a filtered node** ([README.md](../README.md#known-issues)).
+
+- **What really happens.** It isn't measuring slightly out of place. Any `filter` other than `none` makes the element the containing block for `position: fixed` elements inside it, so the fixed node is drawn somewhere else (300 px away in the test page). The first measure comes before the filter is written, so the centre is the old place. The next remeasure (any scroll, since a fixed node is remeasured on scroll) finds the new one, and from then on it's right.
+- **Taking `filter` off while measuring** would make the two measures agree, but on the place where the node isn't drawn, so the pointer would have to be away from it. And with only paint styles, `#measure` writes nothing today, so it would add a layout on every measuring frame. It only helps when the same instance writes the filter, too: when a wrapper's instance writes it (the usual case), this instance can't see the change.
+- **So, docs only.** The known issue says what happens, with the workaround: give the element a filter in CSS from the start (`filter: blur(0)`), so the fixed node is in its place when first measured, or call `setCenterPoints()` after the first frame.
+
+**Tests** (jsdom, with the stubbed `ResizeObserver`): the nodes are observed by border box; a `width` effect is measured once when it settles, not while it eases; other code resizing a node in the same frame as the effect is noticed; custom properties still skip their own.
 
 ## Moved to 4.3
 
@@ -356,7 +370,7 @@ Per-style `threshold`, `runoff`, `invert`, `attack`, `decay` (and `steps`, above
 
 - **Originals are saved too late.** [#createNodeData()](../src/ProximityEffect.js#L2308) saves the node's `cssText` when each instance takes the node on. If B arrives after A has drawn, B's "original" `transform` is A's output. B's `destroy()` then puts A's old output back, and B's measuring pass writes it on as though it were the rest state.
 - **Shared clean-up isn't counted.** With `touchDrag: true` on both, A's `destroy()` gives the nodes their original `touch-action` back while B still needs `pinch-zoom`, so B's drags scroll the page. `perspectiveOrigin` on a shared parent and a shared `touchDrag` element have the same problem, and the second instance also saves the first's value as the original.
-- **The `ResizeObserver` is fooled.** `#ownResizes` belongs to one instance ([#resized()](../src/ProximityEffect.js#L1711)), so B treats A's `width` writes as size changes made elsewhere and remeasures every time A animates.
+- **The `ResizeObserver` is fooled.** `#ownResizes` (now `#customResizes`) belongs to one instance ([#resized()](../src/ProximityEffect.js#L1711)), so B treats A's `width` writes as size changes made elsewhere and remeasures every time A animates.
 - **Any func group can clash, not just `transform` and `filter`.** Every rule whose styles have a `func` is written as one string, so a custom style on `backdropFilter` with `func: "blur"` clashes too.
 - **Plain properties can't be combined.** Two instances writing `opacity`, `width` or the same `--name` can only have one value.
 - **`perspective` has to come first.** Each instance puts its own `perspective()` at the front of its transform. A combined string can only have one there.

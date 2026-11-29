@@ -2032,6 +2032,15 @@ describe("performance", () =>
             expect(observer.disconnected).toBe(true);
         });
 
+        it("observes the nodes by border box, so padding and border changes count", async () =>
+        {
+            const el = makeNode(0, 0);
+            const observe = vi.spyOn(globalThis.ResizeObserver.prototype, "observe");
+            create(el);
+            await settle();
+            expect(observe).toHaveBeenCalledWith(el, { box: "border-box" });
+        });
+
         it("only starts observing the nodes that are new to the list", async () =>
         {
             const a = makeNode(0, 0), b = makeNode(10, 0);
@@ -2039,7 +2048,7 @@ describe("performance", () =>
             await settle();
             const observe = vi.spyOn(observer, "observe");
             pe.nodes = [a, b];
-            expect(observe.mock.calls).toEqual([[b]]);
+            expect(observe.mock.calls).toEqual([[b, { box: "border-box" }]]);
         });
 
         it("remeasures after an outside size change, dispatching reflow only if a node moved", async () =>
@@ -2066,10 +2075,10 @@ describe("performance", () =>
             expect(pe.getNodeIndexData(0, "center")).toEqual({ x: 20, y: 0 });
         });
 
-        it("ignores size changes the effect makes itself", async () =>
+        it("measures a size-changing effect once it settles, not while it eases", async () =>
         {
             const el = makeNode(0, 0);
-            const pe = create(el);
+            const pe = create(el, { attack: 0.5, decay: 0.5 });
             pe.addStyle({ rule: "width", unit: "px" }, [20, 10]);
             await settle();
             reportInitial();
@@ -2078,15 +2087,33 @@ describe("performance", () =>
 
             pe.setCoords(0, 0);
             step();
-            expect(el.style.width).toBe("20px");
-            report(el);
-            expect(runUntilIdle()).toBe(1);
-            expect(measure).not.toHaveBeenCalled();
-
-            // a later change to the same node is someone else's
             report(el);
             step();
+            report(el);
+            expect(measure).not.toHaveBeenCalled();
+
+            expect(runUntilIdle()).toBeGreaterThan(0);
             expect(measure).toHaveBeenCalledOnce();
+            expect(runUntilIdle()).toBe(0);
+            expect(measure).toHaveBeenCalledOnce();
+        });
+
+        it("notices other code resizing a node in the same frame as the effect", async () =>
+        {
+            const a = makeNode(0, 0), b = makeNode(10, 0);
+            const pe = create([a, b]);
+            pe.addStyle({ rule: "width", unit: "px" }, [20, 10]);
+            await settle();
+            reportInitial();
+            runUntilIdle();
+
+            // the effect widens a, and other code widens it too, moving b
+            pe.setCoords(0, 0);
+            step();
+            vi.spyOn(b, "getBoundingClientRect").mockReturnValue(boxAt(30, 0));
+            report(a);
+            runUntilIdle();
+            expect(pe.getNodeIndexData(1, "center")).toEqual({ x: 30, y: 0 });
         });
 
         it("ignores size changes a custom property makes, in case the page lays out with it", async () =>
