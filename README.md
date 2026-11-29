@@ -377,12 +377,13 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how to report a bug or make a change.
 
 ## Roadmap
 
-- (for 4.2) Fixes: `destroy()` keeping inline styles set since, and several instances on the same element.
+- (for 4.2) Fixes: `destroy()` keeping inline styles set since, and a warning when several instances share an element.
 - (for 4.2) Working with other code: CSS custom property output, rest events, a pre-frame hook, each element's eased value, and driving the effect from your own loop.
 - (for 4.3) Multiple-value CSS properties, such as colours.
 - (for 4.3) A posterise option (`steps`), snapping the effect to a set number of even steps.
 - (for 4.3) Per-property parameters.
 - (for 4.3) Multi-point animations.
+- (after 4.3) Stacking several instances on the same elements.
 
 ## Version history
 
