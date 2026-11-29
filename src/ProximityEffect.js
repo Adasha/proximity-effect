@@ -37,6 +37,34 @@ const writeRule = (style, rule, value) =>
     }
 };
 
+// The dashed name the property methods take: "webkitTransform" is
+// "-webkit-transform". Only used for priorities, so a name it gets wrong reads
+// as no priority and the value is still written through writeRule.
+const cssName = (rule) =>
+{
+    if (isCustomProperty(rule))
+    {
+        return rule;
+    }
+    const key = ruleKey(rule);
+    return key==="cssFloat"
+        ? "float"
+        : key.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`).replace(/^(webkit|moz|ms)-/, "-$1-");
+};
+
+// write back an original inline declaration, keeping !important if it had it
+const writeOriginal = (style, rule, { value, priority }) =>
+{
+    if (priority)
+    {
+        style.setProperty(cssName(rule), value, priority);
+    }
+    else
+    {
+        writeRule(style, rule, value);
+    }
+};
+
 // properties that don't move or resize an element's box, so nodes can be
 // measured without taking them off first (as rule keys). Custom properties
 // count as paint-only too (see #measure).
@@ -137,6 +165,9 @@ export default class ProximityEffect extends EventTarget
     // the shortest time step easing by time uses, so a frame drawn twice at the
     // same time still moves, and the effect doesn't rest before it arrives
     #MIN_FRAME              = 1;
+    // frames in a row the shared loop retries an instance that throws, so a
+    // one-off error recovers and a lasting one isn't reported every frame
+    #MAX_FRAME_RETRIES      = 3;
 
     // One animation frame for every instance on the page (from this copy of
     // the module): the instances due a frame, in the order they asked for one,
@@ -170,6 +201,8 @@ export default class ProximityEffect extends EventTarget
     #lastDrawTime;
     // with autoUpdate off, a wake waiting for its microtask
     #wakeQueued = false;
+    // frames in a row the shared loop has dropped this instance from by a throw
+    #frameFailures = 0;
     #needsMeasure = false;
     #needsPinnedMeasure = false;
     #measureWhenSettled = false;
@@ -945,6 +978,8 @@ export default class ProximityEffect extends EventTarget
         else
         {
             this.#stop();
+            // a change waiting for the cancelled frame tells the driver instead
+            this.#schedule();
         }
     }
 
@@ -1727,11 +1762,12 @@ export default class ProximityEffect extends EventTarget
 
 
 
-    // a frame drawn since it was queued may have woken it already
+    // a frame drawn since it was queued may have woken it already, and may
+    // have drawn the change and rested again, leaving nothing to wake for
     #queuedWake()
     {
         this.#wakeQueued = false;
-        if (this.#atRest && !this.autoUpdate && this.#ready && !this.#paused && !this.#destroyed)
+        if (this.#awake && this.#atRest && !this.autoUpdate && this.#ready && !this.#paused && !this.#destroyed)
         {
             this.#atRest = false;
             this.dispatchEvent(new Event("wake"));
@@ -1778,8 +1814,12 @@ export default class ProximityEffect extends EventTarget
     // effect's styles off first, so that measure can't report a change of its
     // own. Custom properties are the exception: they're left on while
     // measuring, so counting their resizes could measure, move and ease again
-    // in a loop. Nodes they resized are skipped for that frame, which misses
-    // other code resizing the same node in it.
+    // in a loop. Nodes they were written to since the last report are skipped
+    // in the next one, which misses other code resizing the same node then. A
+    // driver can draw several frames before the browser lays out, so the marks
+    // are cleared here rather than per frame. With a layout style (width...)
+    // on the instance too, its custom writes aren't marked, so that the layout
+    // style's own resizes still count.
     // An element's first report is just its size when observing began; it was
     // measured then (in #init, or after nodes changed), so it's skipped.
     #resized(entries)
@@ -1866,7 +1906,15 @@ export default class ProximityEffect extends EventTarget
     // update(time) for one instance, whose exceptions go to its caller.
     static #runFrames(instances, time, driven)
     {
-        const report = driven ? (err) => { throw err; } : reportFrameError;
+        // a driver gets the error and decides what to do; the shared loop
+        // reports it and retries the instance, up to a point
+        const report = driven
+            ? (frame, err) => { throw err; }
+            : (frame, err) =>
+            {
+                frame.fx.#frameFailed();
+                reportFrameError(err);
+            };
 
         // One phase for each instance still in the frame. One that a listener
         // paused, destroyed or switched to the other driver leaves it, and one
@@ -1884,7 +1932,7 @@ export default class ProximityEffect extends EventTarget
             }
             catch (err)
             {
-                report(err);
+                report(frame, err);
                 return false;
             }
         });
@@ -1899,7 +1947,7 @@ export default class ProximityEffect extends EventTarget
             }
             catch (err)
             {
-                report(err);
+                report(frame, err);
                 return false;
             }
         });
@@ -1933,6 +1981,22 @@ export default class ProximityEffect extends EventTarget
 
 
 
+    // Dropped from a shared-loop frame by a throw. #beginFrame has already
+    // cleared #awake, so without asking again it would freeze mid-ease. The
+    // draw may have recorded distances it never wrote, so the next frame
+    // rewrites every node. After a few failures in a row it waits for the next
+    // outside change instead, which gets one more try.
+    #frameFailed()
+    {
+        this.#needsRewrite = true;
+        if (++this.#frameFailures <= this.#MAX_FRAME_RETRIES)
+        {
+            this.#start();
+        }
+    }
+
+
+
     // Phase 1. In the shared loop, FPS throttles the one clock rather than
     // running a second timer; a driver sets its own rate. Then remeasure if
     // asked. Returns false if this instance's frame isn't due yet.
@@ -1954,8 +2018,6 @@ export default class ProximityEffect extends EventTarget
 
         frame.awake = this.#awake;
         this.#awake = false;
-        // marks from earlier frames have already been reported, if they resized anything
-        this.#customResizes.clear();
         if (this.#needsMeasure || (this.#measureWhenSettled && !this.#changed))
         {
             frame.moved = this.#measure(this.#nodeData);
@@ -2019,6 +2081,7 @@ export default class ProximityEffect extends EventTarget
     // Phase 6
     #endFrame(frame)
     {
+        this.#frameFailures = 0;
         if (!frame.idle)
         {
             this.dispatchEvent(new Event("redraw"));
@@ -2047,11 +2110,18 @@ export default class ProximityEffect extends EventTarget
 
     // The ms since the last frame drawn in this awake run. The frame that wakes
     // the effect has nothing to measure from (the gap since it rested can be
-    // seconds), so it counts as one nominal frame, as does a clock going backwards.
+    // seconds), so it counts as one nominal frame, as does a clock going
+    // backwards. A frame's timestamp can be a little before a manual update()
+    // drawn earlier in it (the frame's start, against performance.now()), so
+    // less than a frame back counts as no time.
     #timeStep(time)
     {
         const dt = this.#lastDrawTime===undefined ? this.#NOMINAL_FRAME : time - this.#lastDrawTime;
-        return dt>=0 ? Math.min(dt, this.#MAX_FRAME) : this.#NOMINAL_FRAME;
+        if (dt<0)
+        {
+            return dt > -this.#NOMINAL_FRAME ? 0 : this.#NOMINAL_FRAME;
+        }
+        return Math.min(dt, this.#MAX_FRAME);
     }
 
 
@@ -2116,7 +2186,7 @@ export default class ProximityEffect extends EventTarget
         {
             for (const rule of rules)
             {
-                writeRule(data.node.style, rule, this.#originalValue(data, rule));
+                writeOriginal(data.node.style, rule, this.#originalValue(data, rule));
             }
         }
 
@@ -2451,9 +2521,11 @@ export default class ProximityEffect extends EventTarget
 
     // Group the stack by CSS property, so functions that share one (transform,
     // filter) are written together, with the first style's spelling. Plain
-    // properties come first, in stack order. A custom property might be used
-    // in layout, so it counts as resizing: the observer then ignores size
-    // changes it makes, as it does for width.
+    // properties come first, in stack order. A group resizes if it can move
+    // nodes other than by transform (width, font size...), so a scroll has to
+    // remeasure every node. Custom properties don't count, since most pages use
+    // them for paint; nodes moved by one used in layout aren't remeasured on
+    // scroll (or, see #resized, when it resizes them).
     #groupStyles()
     {
         const plain = [],
@@ -2464,7 +2536,7 @@ export default class ProximityEffect extends EventTarget
             const item    = { index, func: style.func, unit: style.unit || "" },
                   key     = ruleKey(style.rule),
                   custom  = isCustomProperty(key),
-                  resizes = !SIZE_NEUTRAL_RULES.has(key);
+                  resizes = !custom && !SIZE_NEUTRAL_RULES.has(key);
             if (!style.func)
             {
                 plain.push({ rule: style.rule, key, custom, resizes, items: [item] });
@@ -2480,9 +2552,12 @@ export default class ProximityEffect extends EventTarget
         });
 
         this.#styleGroups = [...plain, ...funcs.values()];
+        const layout = this.#styleGroups.some(group => group.resizes);
         for (const group of this.#styleGroups)
         {
             this.#written.set(group.key, group.rule);
+            // see #resized
+            group.masksResize = group.custom && !layout;
         }
         this.#claimZIndex();
     }
@@ -2697,7 +2772,7 @@ export default class ProximityEffect extends EventTarget
 
 
 
-    // a node's original inline value for one CSS property, parsed once and kept
+    // a node's original inline value and priority for one CSS property, parsed once and kept
     #originalValue(data, rule)
     {
         data.originals ??= new Map();
@@ -2705,7 +2780,10 @@ export default class ProximityEffect extends EventTarget
         {
             this.#scratchStyle ??= document.createElement("div").style;
             this.#scratchStyle.cssText = data.style;
-            data.originals.set(rule, readRule(this.#scratchStyle, rule));
+            data.originals.set(rule, {
+                value:    readRule(this.#scratchStyle, rule),
+                priority: this.#scratchStyle.getPropertyPriority(cssName(rule))
+            });
         }
         return data.originals.get(rule);
     }
@@ -2732,7 +2810,7 @@ export default class ProximityEffect extends EventTarget
     // put back a node's original inline value for one CSS property
     #restoreProperty(data, rule)
     {
-        writeRule(data.node.style, rule, this.#originalValue(data, rule));
+        writeOriginal(data.node.style, rule, this.#originalValue(data, rule));
     }
 
 
@@ -2929,7 +3007,9 @@ export default class ProximityEffect extends EventTarget
      * With autoUpdate on (the default), this only works out each node's
      * distance from the target and writes its styles: no remeasuring and no
      * events. The animation loop draws by itself, so it's only needed to draw
-     * while paused, or to draw straight away.
+     * while paused, or to draw straight away. While the effect is easing, the
+     * draw takes its share of the loop's time step, so calling it often doesn't
+     * make easing by time faster.
      *
      * With autoUpdate off, this runs the whole frame the loop would have run:
      * remeasuring after a resize or scroll, and the 'reflow', 'wake',
@@ -2951,11 +3031,25 @@ export default class ProximityEffect extends EventTarget
         {
             Validate.finite(time, "time");
         }
-        if (this.autoUpdate || this.#paused)
+        if (this.#paused)
         {
             const reads = frameReads();
             this.#followScroll(reads.scroll());
             this.#draw(this.#NOMINAL_FRAME, this.#targetPoint(reads));
+        }
+        else if (this.autoUpdate)
+        {
+            // While the loop runs, a draw here takes its share of the loop's
+            // time step, so extra calls don't speed up easing by time. A
+            // resting effect keeps no clock, so its next wake starts afresh.
+            const reads = frameReads(),
+                  now   = performance.now();
+            this.#followScroll(reads.scroll());
+            this.#draw(this.#timeStep(now), this.#targetPoint(reads));
+            if (!this.#atRest)
+            {
+                this.#lastDrawTime = now;
+            }
         }
         else if (this.#ready)
         {
@@ -3102,7 +3196,10 @@ export default class ProximityEffect extends EventTarget
             if (group.custom)
             {
                 style.setProperty(group.rule, value);
-                this.#customResizes.add(data.node);
+                if (group.masksResize)
+                {
+                    this.#customResizes.add(data.node);
+                }
             }
             else
             {

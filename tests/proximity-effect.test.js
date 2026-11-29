@@ -1047,6 +1047,23 @@ describe("lifecycle", () =>
         expect(el.style.cssText).toBe("transform: rotate(5deg);");
     });
 
+    it("destroy() gives back !important with the original value", async () =>
+    {
+        const el = makeNode(0, 0);
+        el.style.cssText = "opacity: 0.5 !important; --p: 2 !important;";
+        const pe = create(el);
+        pe.addStyle("opacity", [1, 0]);
+        pe.addStyle({ rule: "--p" }, [1, 0]);
+        await settle();
+        movePointer(0, 0);
+        step();
+        pe.destroy();
+        expect(el.style.getPropertyValue("opacity")).toBe("0.5");
+        expect(el.style.getPropertyPriority("opacity")).toBe("important");
+        expect(el.style.getPropertyValue("--p")).toBe("2");
+        expect(el.style.getPropertyPriority("--p")).toBe("important");
+    });
+
     it("destroy() leaves alone properties the effect already gave back", async () =>
     {
         const el = makeNode(0, 0);
@@ -1843,6 +1860,20 @@ describe("performance", () =>
         expect(measured.map(spy => spy.mock.calls.length)).toEqual([1, 1]);
     });
 
+    it("doesn't remeasure every node after a page scroll for a custom property", async () =>
+    {
+        const sticky = makeNode(0, 0), flow = makeNode(0, 0);
+        sticky.style.position = "sticky";
+        const pe = create([sticky, flow]);
+        pe.addStyle({ rule: "--p" }, [1, 0]);
+        await settle();
+        const measured = [sticky, flow].map(el => vi.spyOn(el, "getBoundingClientRect"));
+        vi.spyOn(window, "scrollY", "get").mockReturnValue(30);
+        document.dispatchEvent(new Event("scroll"));
+        step();
+        expect(measured.map(spy => spy.mock.calls.length)).toEqual([1, 0]);
+    });
+
     it("knows any spelling of a paint-only property can't move the pinned nodes", async () =>
     {
         const sticky = makeNode(0, 0), flow = makeNode(0, 0);
@@ -2130,6 +2161,44 @@ describe("performance", () =>
             step();
             report(el);
             expect(runUntilIdle()).toBe(1);
+            expect(measure).not.toHaveBeenCalled();
+        });
+
+        it("still counts a layout style's resizes alongside a custom property", async () =>
+        {
+            const el = makeNode(0, 0);
+            const pe = create(el, { attack: 1, decay: 1 });
+            pe.addStyle({ rule: "--p" }, [1, 0]);
+            pe.addStyle({ rule: "width", unit: "px" }, [20, 10]);
+            await settle();
+            reportInitial();
+            runUntilIdle();
+            const measure = vi.spyOn(el, "getBoundingClientRect");
+
+            pe.setCoords(0, 0);
+            step();
+            report(el);
+            runUntilIdle();
+            expect(measure).toHaveBeenCalled();
+        });
+
+        it("ignores a custom property's resize reported after a driver's later frame", async () =>
+        {
+            const el = makeNode(0, 0);
+            const pe = create(el, { autoUpdate: false, attack: 1, decay: 1 });
+            pe.addStyle({ rule: "--w", unit: "px" }, [20, 10]);
+            await settle();
+            reportInitial();
+            let time = 1000;
+            for (let i=0; i<3; i++) { pe.update(time += 16); }
+            const measure = vi.spyOn(el, "getBoundingClientRect");
+
+            // two frames before layout: the first writes, the second changes nothing
+            pe.setCoords(0, 0);
+            pe.update(time += 16);
+            pe.update(time += 16);
+            report(el);
+            for (let i=0; i<3; i++) { pe.update(time += 16); }
             expect(measure).not.toHaveBeenCalled();
         });
 
@@ -2895,6 +2964,30 @@ describe("easing by time", () =>
 
     const closeTo = (values) => values.map(v => expect.closeTo(v, 10));
 
+    it("doesn't ease faster when update() is called between frames", async () =>
+    {
+        const expected = await easeAt(16, 4);
+        vi.spyOn(performance, "now").mockImplementation(() => now);
+        const pe = create(makeNode(50, 0), { attack: 0.5, decay: 0.25, easeBy: "time" });
+        pe.addStyle("translateX", [0, 100]);
+        await settle();
+        step(16);
+        pe.setCoords(50, 0);
+        const values = [];
+        for (let i=0; i<4; i++)
+        {
+            // halfway to the next frame
+            now += 8;
+            if (i>0)
+            {
+                pe.update();
+            }
+            step(8);
+            values.push(pe.valueFromIndex(0));
+        }
+        expect(values).toEqual(closeTo(expected));
+    });
+
     it("is off by default, and checks its value", () =>
     {
         const pe = create(makeNode(0, 0));
@@ -3424,6 +3517,57 @@ describe("one frame for every instance", () =>
         delete bad.style;
         expect(report).toHaveBeenCalledExactlyOnceWith(error);
         expect(good.style.transform).not.toBe("");
+    });
+
+    it("retries an instance whose frame threw once, so it doesn't freeze mid-ease", async () =>
+    {
+        vi.stubGlobal("reportError", vi.fn());
+        const bad = makeNode(0, 0);
+        create(bad).addStyle("translateX", [0, 100]);
+        await settle();
+
+        let throws = 1;
+        const style = bad.style;
+        Object.defineProperty(bad, "style", { configurable: true, get: () =>
+        {
+            if (throws-- > 0)
+            {
+                throw new Error("boom");
+            }
+            return style;
+        } });
+        movePointer(0, 0);
+        step();
+        expect(frames.size).toBe(1);
+        step();
+        delete bad.style;
+        expect(bad.style.transform).not.toBe("");
+    });
+
+    it("stops retrying an instance that keeps throwing, until the next change", async () =>
+    {
+        const report = vi.fn();
+        vi.stubGlobal("reportError", report);
+        const bad = makeNode(0, 0);
+        create(bad).addStyle("translateX", [0, 100]);
+        await settle();
+
+        Object.defineProperty(bad, "style", { configurable: true, get: () => { throw new Error("boom"); } });
+        movePointer(0, 0);
+        for (let i=0; i<10; i++)
+        {
+            step();
+        }
+        // the first try and three retries
+        expect(report).toHaveBeenCalledTimes(4);
+        expect(frames.size).toBe(0);
+
+        // an outside change gets one more try
+        movePointer(5, 0);
+        step();
+        step();
+        expect(report).toHaveBeenCalledTimes(5);
+        delete bad.style;
     });
 
     it("throws a driven instance's exception from update(time)", async () =>

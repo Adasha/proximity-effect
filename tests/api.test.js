@@ -737,6 +737,32 @@ describe("autoUpdate", () =>
         expect(pe.resting).toBe(true);
     });
 
+    it("turning it off mid-change hands the wake to the driver", async () =>
+    {
+        const { pe } = await driven();
+        pe.autoUpdate = true;
+        const seen = record(pe);
+        pe.setCoords(0, 0);
+        expect(frames.size).toBe(1);
+        pe.autoUpdate = false;
+        expect(frames.size).toBe(0);
+        await settle();
+        expect(seen).toEqual(["wake"]);
+    });
+
+    it("doesn't wake again when a driver draws the change and rests before the microtask", async () =>
+    {
+        const { pe } = await driven();
+        const seen = record(pe);
+        // still far away, so the frame changes nothing and rests
+        pe.setCoords(1000, 0);
+        drive(pe);
+        expect(seen).toEqual(["wake", "beforeupdate", "redraw", "rest"]);
+        await settle();
+        expect(seen).toHaveLength(4);
+        expect(pe.resting).toBe(true);
+    });
+
     it("turning it on mid-change hands the wake to the loop", async () =>
     {
         const { pe } = await driven();
