@@ -134,11 +134,54 @@ It can't go before 5.0 (no breaking changes in 4.x), and it can't be deprecated 
 
 ## Stage 7: several instances on the same node
 
-The bug in [section 1](#1-several-instances-on-the-same-node-a-bug-before-an-optimisation) below: writes clobber each other's `transform` and `filter`, and each instance measures the node with the other's output on it. Fix it with the module-level registry described there. Add a known issue for anything left over, such as `perspective` and `zIndex`.
+**What it's for.** Stacking effects on one set of nodes: one instance scales towards the pointer while another leans away from a `target`, or two instances with different `threshold`s. Today that only works if each instance gets its own elements (Dandelion puts the lean on a wrapper). Until 4.3's per-style params arrive, stacking is the only way to give styles on the same node different params.
+
+**What breaks today.** The bug in [section 1](#1-several-instances-on-the-same-node-a-bug-before-an-optimisation) below covers two problems: writes clobber each other's `transform` and `filter`, and each instance measures the node with the other's output on it. Checking the code turned up more:
+
+- **Originals are saved too late.** [#createNodeData()](../src/ProximityEffect.js#L2308) saves the node's `cssText` when each instance takes the node on. If B arrives after A has drawn, B's "original" `transform` is A's output. B's `destroy()` then puts A's old output back, and B's measuring pass writes it on as though it were the rest state.
+- **Shared clean-up isn't counted.** With `touchDrag: true` on both, A's `destroy()` gives the nodes their original `touch-action` back while B still needs `pinch-zoom`, so B's drags scroll the page. `perspectiveOrigin` on a shared parent and a shared `touchDrag` element have the same problem, and the second instance also saves the first's value as the original.
+- **The `ResizeObserver` is fooled.** `#ownResizes` belongs to one instance ([#resized()](../src/ProximityEffect.js#L1711)), so B treats A's `width` writes as size changes made elsewhere and remeasures every time A animates.
+- **Any func group can clash, not just `transform` and `filter`.** Every rule whose styles have a `func` is written as one string, so a custom style on `backdropFilter` with `func: "blur"` clashes too.
+- **Plain properties can't be combined.** Two instances writing `opacity`, `width` or the same `--name` can only have one value.
+- **`perspective` has to come first.** Each instance puts its own `perspective()` at the front of its transform. A combined string can only have one there.
+- **Taking a style away wipes the other owner's part.** [removeStyle()](../src/ProximityEffect.js#L1177), dropping a node from `nodes` and `destroy()` all put the original value back, which also removes the other instance's part of the same property.
+
+**Decided:**
+
+- **A module-level registry:** a `WeakMap` from node to an entry holding the node's owners, in the order the instances were created, and anything they share. A node with one owner keeps today's write path, so single-instance pages cost nothing extra.
+- **One set of originals per node.** The first instance to take a node on saves its inline style in the registry entry, and every owner reads and restores from that copy. The last owner to let go removes an empty `style` attribute if the node had none (stage 1's rule).
+- **Combine every func group.** Each instance always caches the string it last built for each group on each node, even as the only owner. A write to a shared node joins the cached strings of every owner of that rule, in creation order. In a `transform`, order changes the result, so document it. Caching always means a second instance can join without forcing the first to redraw.
+- **Plain properties: the first owner wins.** For a plain rule (`opacity`, `width`, `--name`) written by more than one owner, only the first owner's value is written, with one console warning per instance pair. The same goes for `zIndex`.
+- **One `perspective()` per combined transform,** taken from the first owner that has `perspective` set, with a console warning if another owner's value differs.
+- **Counted claims.** `touch-action` on the nodes, `perspective-origin` on a shared parent and `touch-action` on a shared `touchDrag` element are given back only when the last instance using them lets go. The first claim saves the original.
+- **Measure without any owner's output.** Each instance's measuring pass takes off the non-paint rules of every owner of the node, putting them back to the shared originals, so no instance follows another's output. Each instance still measures on its own schedule. Measuring a shared node once for all its owners needs one shared loop, so that moves to stage 8.
+- **Shared own-resize record.** "This size change was made by an owner" lives in the registry entry, so no instance remeasures because of another's writes.
+- **Letting go rebuilds the node.** When an instance stops writing a rule on a node (`removeStyle()`, the node dropped from `nodes`, `destroy()`), it removes its cached string, then rewrites that property from the owners left. If none are left, it puts back the shared original, as it does today.
+- **Not shared:** the distance maths. Owners sharing nodes and `target` would save very little, since the maths is tiny next to the writes.
+
+**Document:**
+
+- Combining follows the order the instances were created.
+- Plain properties, `zIndex` and `perspective` go to the first owner, with a warning.
+- The registry belongs to one copy of the module. Two copies on one page (the ESM and global builds both loaded, or a bundler that duplicates the package) don't see each other's instances, so they still clash. Not fixed by putting the registry on `globalThis`, since two different versions sharing one registry would be worse.
+- Once 4.3's per-style params exist: the same nodes with the same `target` should be one instance with per-style params. Stacking is then mainly for different targets.
+
+**Tests:**
+
+- Two instances' transform functions and filter functions both show, in creation order, and keep showing as each redraws alone.
+- An instance created after another has drawn restores the true original on `destroy()`, in either destroy order.
+- A filter-only instance measures a node where it sits before another instance's `transform` moves it.
+- `destroy()`, `removeStyle()` and dropping a node each leave the other owner's part in place.
+- `touchDrag` and `perspectiveOrigin` survive the first instance's `destroy()` and go back after the last.
+- One instance animating `width` doesn't make the other remeasure.
+- Warnings for a shared plain property, `zIndex` and differing `perspective`.
+- A page with one instance writes exactly what it does today.
+
+**Size:** M–L, mostly in the registry and in moving originals and claims into it. If it runs long, the smaller fallback is to detect a shared node, warn, and list it as a known issue with the wrapper workaround.
 
 ## Stage 8: one scheduler for every instance (stretch)
 
-[Section 2](#2-a-shared-scheduler-for-all-instances-on-a-page) below. It fixes the forced layout per instance per frame when instances use a `target`, and uses stage 7's registry. With it, stage 5's outside driver can drive the shared scheduler instead of each instance. Measure first with a multi-instance `npm run bench` case. If the gain is small, move it to 4.3.
+[Section 2](#2-a-shared-scheduler-for-all-instances-on-a-page) below. It fixes the forced layout per instance per frame when instances use a `target`, and uses stage 7's registry, which also lets a shared node be measured once for all its owners (left out of stage 7). With it, stage 5's outside driver can drive the shared scheduler instead of each instance. Measure first with a multi-instance `npm run bench` case. If the gain is small, move it to 4.3.
 
 ## Stage 9: the two layout known issues
 
@@ -252,7 +295,7 @@ Two instances on one node break each other today:
 Fix with a module-level registry, a `WeakMap` from node to the instances on it:
 
 - **Compose writes.** For a node with several owners, build one `transform` and one `filter` from every instance's pieces, in the order the instances were created (stacking means adding up). One instance per node keeps today's path.
-- **Measure once per node**, with every owner's box-moving rules taken off: correct, and shared nodes are measured once instead of once per instance.
+- **Measure once per node**, with every owner's box-moving rules taken off: correct, and shared nodes are measured once instead of once per instance. (Stage 7 does the "correct" part; measuring once needs stage 8's shared loop.)
 - **`destroy()`** gives back only that instance's part, and rewrites the node from the instances that are left.
 - **Docs:** once per-style params (channels, above) exist, say that same nodes plus same target should be one instance with per-style params. Stacking is then mainly for different targets.
 
