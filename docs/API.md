@@ -74,7 +74,21 @@ Throws an `Error` if there's no DOM (for example during server-side rendering; i
 
 ### Several instances
 
-Give each instance its own elements. Two instances on the same node overwrite each other's styles: one's `transform` or `filter` replaces the other's, and each measures the node with the other's output on it. On `destroy()`, one can put back the other's output, or take away a `touch-action` the other still needs. The same goes for an element passed to both as `touchDrag`, and for a parent both set `perspective-origin` on. To stack effects on the same elements, wrap each node and give one instance the wrappers, so each instance writes on its own layer.
+Give each instance its own elements. Two instances on the same node overwrite each other's styles: one's `transform` or `filter` replaces the other's, and each measures the node with the other's output on it. On `destroy()`, one can put back the other's output, or take away a `touch-action` the other still needs. The same goes for an element passed to both as `touchDrag`, and for a parent both set `perspective-origin` on. To stack effects on the same elements, wrap each node and give one instance the wrappers, so each instance writes on its own layer:
+
+```html
+<div class="wrap"><div class="tile"></div></div>
+```
+
+```javascript
+const glow = new ProximityEffect(document.querySelectorAll(".wrap"), { target: comet });
+glow.addStyle("brightness", [200, 100]);
+
+const grow = new ProximityEffect(document.querySelectorAll(".tile"));
+grow.addStyle("scale", [1.5, 1]);
+```
+
+The wrapper keeps the instances from overwriting each other, but a node is measured with its ancestors' transforms applied, so the inner instance measures its nodes wherever the outer one has moved them. Put the styles that only paint (`filter`, `opacity`, custom properties) on the wrappers, and the ones that move or resize the box (`transform`, `width` and so on) on the inner nodes. If both layers move the box, the inner instance's centres are off by the outer's offset whenever it measures (when it starts, and after a resize or scroll). Nested transforms combine as usual: the inner one is applied inside the outer one.
 
 When an instance takes on an element another instance already uses in the same way, it logs one warning. It only sees instances from the same copy of the module: if the page loads two copies (the ESM and global builds, or a bundler that duplicates the package), they don't see each other.
 
