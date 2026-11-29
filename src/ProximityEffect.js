@@ -50,6 +50,18 @@ const SIZE_NEUTRAL_RULES = new Set([...PAINT_ONLY_RULES, "transform", "webkitTra
 // the transform spellings a perspective() is put in front of (as rule keys)
 const TRANSFORM_RULES = new Set(["transform", "webkitTransform"]);
 
+// Which instances use each element, by what they write on it: the nodes, an
+// element passed as touchDrag (touch-action) and the perspectiveOrigin parent
+// (perspective-origin). Two instances in the same role overwrite each other,
+// so the second warns. Roles are kept apart because one instance's node can be
+// another's perspectiveOrigin parent without a clash, as with a wrapper.
+// Only instances from this copy of the module are seen.
+const USERS = Object.freeze({
+    node:         new WeakMap(),
+    dragArea:     new WeakMap(),
+    originParent: new WeakMap(),
+});
+
 // the public node data fields, each read as a copy (see getNodeData)
 const point = (p) => p && { x: p.x, y: p.y };
 const NODE_DATA = Object.freeze({
@@ -147,6 +159,8 @@ export default class ProximityEffect extends EventTarget
     // the touchDrag container, and its own inline touch-action
     #dragArea = null;
     #dragAreaValue = "";
+    // whether this instance has warned about sharing an element with another
+    #warnedShared = false;
 
     // stable listener references, so they can all be removed
     #onPointerMove  = (evt) => this.#pointerMove(evt);
@@ -247,9 +261,18 @@ export default class ProximityEffect extends EventTarget
         this.target       = param("target", null);
 
         this.nodes = nodes;
-        // after the nodes, since they need them
-        this.perspectiveOrigin = param("perspectiveOrigin", false);
-        this.touchDrag = param("touchDrag", false);
+        try
+        {
+            // after the nodes, since they need them
+            this.perspectiveOrigin = param("perspectiveOrigin", false);
+            this.touchDrag = param("touchDrag", false);
+        }
+        catch (error)
+        {
+            // let go of the nodes, so a later instance on them doesn't warn
+            this.destroy();
+            throw error;
+        }
 
 
         // finish setup once the document has loaded. Deferred even when it
@@ -338,6 +361,14 @@ export default class ProximityEffect extends EventTarget
                 this.#restoreWritten(data);
                 this.#resizeObserver?.unobserve(data.node);
                 this.#sizeReported.delete(data.node);
+                this.#letGo("node", data.node);
+            }
+        }
+        for (const node of nodes)
+        {
+            if (!kept.has(node))
+            {
+                this.#use("node", node);
             }
         }
 
@@ -1442,6 +1473,7 @@ export default class ProximityEffect extends EventTarget
         for (const data of this.#nodeData)
         {
             this.#restoreWritten(data);
+            this.#letGo("node", data.node);
         }
         this.#written.clear();
         this.#releaseOriginParent();
@@ -1983,6 +2015,7 @@ export default class ProximityEffect extends EventTarget
         if (parent!==this.#originParent)
         {
             this.#releaseOriginParent();
+            this.#use("originParent", parent);
             this.#originParent = parent;
             this.#originParentValue = parent.style.perspectiveOrigin;
         }
@@ -2009,6 +2042,7 @@ export default class ProximityEffect extends EventTarget
         }
         else if (value)
         {
+            this.#use("dragArea", value);
             this.#dragArea = value;
             this.#dragAreaValue = value.style.touchAction;
             value.style.touchAction = "pinch-zoom";
@@ -2037,7 +2071,40 @@ export default class ProximityEffect extends EventTarget
         if (this.#dragArea)
         {
             this.#dragArea.style.touchAction = this.#dragAreaValue;
+            this.#letGo("dragArea", this.#dragArea);
             this.#dragArea = null;
+        }
+    }
+
+
+
+    // Record that this instance uses an element in a role (see USERS), and
+    // warn, once per instance, if another instance already uses it that way.
+    #use(role, element)
+    {
+        let users = USERS[role].get(element);
+        if (!users)
+        {
+            users = new Set();
+            USERS[role].set(element, users);
+        }
+        if (!this.#warnedShared && [...users].some(user => user!==this))
+        {
+            this.#warnedShared = true;
+            console.warn("ProximityEffect: another instance already uses this element, so the two will overwrite each other's styles. Give each instance its own elements, for example by wrapping the nodes for one of them.", element);
+        }
+        users.add(this);
+    }
+
+
+
+    #letGo(role, element)
+    {
+        const users = USERS[role].get(element);
+        users?.delete(this);
+        if (users?.size===0)
+        {
+            USERS[role].delete(element);
         }
     }
 
@@ -2048,6 +2115,7 @@ export default class ProximityEffect extends EventTarget
         if (this.#originParent)
         {
             this.#originParent.style.perspectiveOrigin = this.#originParentValue;
+            this.#letGo("originParent", this.#originParent);
             this.#originParent = null;
         }
     }

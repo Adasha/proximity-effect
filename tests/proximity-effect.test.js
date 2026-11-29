@@ -3015,3 +3015,145 @@ describe("easing by time", () =>
         expect(translateOf(el)).toBe(0);
     });
 });
+
+
+describe("instances sharing an element", () =>
+{
+    const sharedWarnings = (warn) => warn.mock.calls.filter(([message]) => /another instance/.test(message));
+
+    function container(...nodes)
+    {
+        const parent = document.createElement("div");
+        parent.getBoundingClientRect = () => boxAt(50, 50, 100);
+        document.body.append(parent);
+        parent.append(...nodes);
+        return parent;
+    }
+
+    it("warns once, with the element, when a second instance takes on the same nodes", () =>
+    {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const nodes = [makeNode(0, 0), makeNode(20, 0), makeNode(40, 0)];
+        create(nodes);
+        expect(sharedWarnings(warn)).toHaveLength(0);
+
+        create(nodes);
+        expect(sharedWarnings(warn)).toHaveLength(1);
+        expect(sharedWarnings(warn)[0][1]).toBe(nodes[0]);
+    });
+
+    it("warns when the nodes setter brings in another instance's node, but only once per instance", () =>
+    {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const a = makeNode(0, 0), b = makeNode(20, 0), c = makeNode(40, 0);
+        create([a, b]);
+        const second = create(c);
+        expect(sharedWarnings(warn)).toHaveLength(0);
+
+        second.nodes = [b, c];
+        second.nodes = [a, b, c];
+        expect(sharedWarnings(warn)).toHaveLength(1);
+        expect(sharedWarnings(warn)[0][1]).toBe(b);
+
+        // a third instance warns for itself
+        create(a);
+        expect(sharedWarnings(warn)).toHaveLength(2);
+    });
+
+    it("doesn't warn for one instance, or for instances on separate elements", () =>
+    {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const pe = create([makeNode(0, 0), makeNode(20, 0)], { touchDrag: true });
+        pe.nodes = [...pe.nodes, makeNode(40, 0)];
+        create([makeNode(60, 0), makeNode(80, 0)], { touchDrag: true });
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it("doesn't warn when one instance's node is another's perspectiveOrigin parent (a wrapper)", () =>
+    {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const inner   = makeNode(50, 50),
+              wrapper = container(inner);
+        container(wrapper);
+        create(wrapper, { perspectiveOrigin: true });
+        create(inner, { perspectiveOrigin: true });
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it("forgets elements an instance lets go of", () =>
+    {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const a = makeNode(0, 0), b = makeNode(20, 0);
+
+        create(a).destroy();
+        create(a);
+        expect(warn).not.toHaveBeenCalled();
+
+        const first = create(b);
+        first.nodes = makeNode(40, 0);
+        create(b);
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it("forgets the nodes of a constructor that throws", () =>
+    {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const node = makeNode(0, 0);
+        expect(() => new ProximityEffect(node, { touchDrag: "yes" })).toThrow(TypeError);
+        expect(() => new ProximityEffect(node, { perspectiveOrigin: 1 })).toThrow(TypeError);
+        expect(node.getAttribute("style")).toBeNull();
+        create(node);
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it("warns for a shared touchDrag element, and forgets it when let go", () =>
+    {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const area = container();
+        const first = create(makeNode(0, 0), { touchDrag: area });
+        first.touchDrag = false;
+        const second = create(makeNode(20, 0), { touchDrag: area });
+        expect(warn).not.toHaveBeenCalled();
+
+        first.touchDrag = area;
+        expect(sharedWarnings(warn)).toHaveLength(1);
+        expect(sharedWarnings(warn)[0][1]).toBe(area);
+
+        first.destroy();
+        second.destroy();
+        warn.mockClear();
+        create(makeNode(40, 0), { touchDrag: area });
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it("warns for a shared perspectiveOrigin parent, and forgets it when let go", () =>
+    {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const a = makeNode(0, 0), b = makeNode(20, 0),
+              parent = container(a, b);
+        const first = create(a, { perspectiveOrigin: true });
+        first.perspectiveOrigin = false;
+        create(b, { perspectiveOrigin: true });
+        expect(warn).not.toHaveBeenCalled();
+
+        first.perspectiveOrigin = true;
+        expect(sharedWarnings(warn)).toHaveLength(1);
+        expect(sharedWarnings(warn)[0][1]).toBe(parent);
+    });
+
+    it("leaves a page with one instance writing what it did before", async () =>
+    {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const node = makeNode(0, 0);
+        const pe = create(node, { touchDrag: true });
+        pe.addStyle("scale", [2, 1]);
+        await settle();
+        movePointer(0, 0);
+        step();
+        expect(node.style.transform).toBe("scale(2)");
+        expect(node.style.touchAction).toBe("pinch-zoom");
+        pe.destroy();
+        expect(node.getAttribute("style")).toBeNull();
+        expect(warn).not.toHaveBeenCalled();
+    });
+});

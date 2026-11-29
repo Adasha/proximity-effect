@@ -72,6 +72,12 @@ The instance measures its nodes and starts listening for events once the documen
 
 Throws an `Error` if there's no DOM (for example during server-side rendering; importing the module there is fine), and a `TypeError` or `RangeError` for a bad argument (see [Errors](#errors)).
 
+### Several instances
+
+Give each instance its own elements. Two instances on the same node overwrite each other's styles: one's `transform` or `filter` replaces the other's, and each measures the node with the other's output on it. On `destroy()`, one can put back the other's output, or take away a `touch-action` the other still needs. The same goes for an element passed to both as `touchDrag`, and for a parent both set `perspective-origin` on. To stack effects on the same elements, wrap each node and give one instance the wrappers, so each instance writes on its own layer.
+
+When an instance takes on an element another instance already uses in the same way, it logs one warning. It only sees instances from the same copy of the module: if the page loads two copies (the ESM and global builds, or a bundler that duplicates the package), they don't see each other.
+
 ## Properties
 
 All read-write properties can also be set through the constructor's `params`. Setting one checks the value first, and throws without changing anything if it isn't allowed.
