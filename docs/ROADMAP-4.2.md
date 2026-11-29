@@ -1,6 +1,6 @@
 # 4.2 plan
 
-**Status:** agenda set 2026-11-28. Stages 1 (#39), 2 (#40), 3 (#43), 4 (#45), 5 (#48), 6 (#50) and 7 (#55) done. Stage 7 was cut down to a warning on 2026-11-29, with stacking instances on one node to be discussed after 4.3. Stage 8 was measured and planned on 2026-11-29. 4.2 is about **fixing known issues and letting other code work with the effect**. New effects (colours, `steps`, per-style params and the other ideas below) move to 4.3. No breaking changes.
+**Status:** agenda set 2026-11-28. Stages 1 (#39), 2 (#40), 3 (#43), 4 (#45), 5 (#48), 6 (#50), 7 (#55) and 8 (#59) done. Stage 7 was cut down to a warning on 2026-11-29, with stacking instances on one node to be discussed after 4.3. Stage 8 was measured and planned on 2026-11-29, and built the same day. 4.2 is about **fixing known issues and letting other code work with the effect**. New effects (colours, `steps`, per-style params and the other ideas below) move to 4.3. No breaking changes.
 
 As with 4.1, each stage is its own PR into a `release/4.2` branch, with its own tests, types and doc changes.
 
@@ -17,7 +17,7 @@ As with 4.1, each stage is its own PR into a `release/4.2` branch, with its own 
 | 9 | Look again at the two layout known issues | Fix | none | S each |
 | 10 | Release: docs, types, demos, changelog | | 1–9 | S |
 
-Stages 1 to 4 are small and independent, so they can go in any order or side by side. Stage 8 was a stretch that could slip to 4.3, but measuring showed it's worth doing in 4.2.
+Stages 1 to 4 are small and independent, so they can go in any order or side by side. Stage 8 was a stretch that could slip to 4.3, but measuring showed it was worth doing in 4.2, and it's done.
 
 ## Stage 1: give back only what was written
 
