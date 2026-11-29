@@ -355,6 +355,7 @@ Any browser that supports ES2022: Chrome and Edge 93+, Firefox 92+, Safari 15.4+
 - Only CSS properties that take a single number can be animated, so colours and other multi-value properties can't be used yet (planned for 4.3). Until then, animate a custom property such as `--proximity` and mix colours from it in CSS (see [Custom properties](docs/API.md#custom-properties)).
 - If an element containing a `position: fixed` element is given an animated `filter`, the fixed element can be measured slightly out of place, since the browser positions it relative to the filtered one.
 - When a style changes the elements' size (such as a custom `width`), a size change made by something else in the very same frame isn't noticed until the next scroll, resize or `setCenterPoints()`.
+- Two instances on the same elements overwrite each other's styles, and the second logs a warning. Give each instance its own elements, for example by wrapping the nodes for one of them (see [Several instances](docs/API.md#several-instances)). Stacking instances on the same elements is to be looked at after 4.3.
 
 ## Development
 
