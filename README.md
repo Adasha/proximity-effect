@@ -340,6 +340,13 @@ Any browser that supports ES2022: Chrome and Edge 93+, Firefox 92+, Safari 15.4+
 - `destroy()` gives the elements back the inline styles they had when the instance was created, so inline styles your own code set on them since then are lost.
 - If an element containing a `position: fixed` element is given an animated `filter`, the fixed element can be measured slightly out of place, since the browser positions it relative to the filtered one.
 - When a style changes the elements' size (such as a custom `width`), a size change made by something else in the very same frame isn't noticed until the next scroll, resize or `setCenterPoints()`.
+- Tiles that sit edge to edge and turn in 3D (`rotateX`, `rotateY`) can show faint lines between them. The browser softens each tile's edges separately, so where two meet the background shows through. It happens when the edges fall between device pixels, at sizes that don't come out whole under fractional display scaling (such as 125%) or with tiles sized from the page. It's a browser drawing quirk, not something the effect can change, but it's easy to hide in your CSS: make each tile's faces 1px bigger on every side, so neighbours overlap, and move any background image back 1px to keep it in line:
+
+  ```css
+  .tile > div { position: absolute; inset: -1px; backface-visibility: hidden; }
+  ```
+
+  `demos/flip.html` and `demos/playground.html` do this.
 
 ## Development
 
