@@ -1,10 +1,10 @@
 # ProximityEffect.js
 
-v4.1.0
+v4.2.0
 
 Bulk modify CSS properties on elements based on mouse pointer or other arbitrary element proximity. Very customisable, definitely overdeveloped. A fun pet project originally from the Flash days, remade in JS for practice.
 
-Give it a set of elements and some styles, and each element moves between a "near" and a "far" value of each style as the pointer (or a touch, a pen, or another element) gets closer. Transforms and filters come built in, and you can animate any other CSS property that takes a single number. No dependencies, and about 25KB minified (8.5KB gzipped).
+Give it a set of elements and some styles, and each element moves between a "near" and a "far" value of each style as the pointer (or a touch, a pen, or another element) gets closer. Transforms and filters come built in, and you can animate any other CSS property that takes a single number. No dependencies, and about 30KB minified (10KB gzipped).
 
 [View live demos](http://lab.adasha.com/components/proximity-effect), or open the ones in [`demos/`](demos/).
 

@@ -2,13 +2,6 @@
 
 What's planned, roughly in order. The detailed plan for each version, with design notes, is in [`roadmaps/`](roadmaps/). For what's already changed, see the [changelog](../CHANGELOG.md).
 
-## 4.2 (in progress)
-
-Fixing known issues and letting other code work with the effect. No breaking changes. See the [4.2 plan](roadmaps/ROADMAP-4.2.md).
-
-- Fixes: `destroy()` keeping inline styles set since, a warning when several instances share an element, one shared animation frame for every instance on a page, and noticing size changes made in the same frame.
-- Working with other code: CSS custom property output, rest events, a pre-frame hook, each element's eased value, driving the effect from your own loop, and easing that doesn't depend on the frame rate.
-
 ## 4.3
 
 - Multiple-value CSS properties, such as colours.

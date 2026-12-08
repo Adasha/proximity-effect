@@ -4,13 +4,16 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+## [4.2.0] - 2026-12-08
+
+For working with other code on the page: CSS custom properties, rest events, a pre-frame hook, driving the effect from your own loop, and easing that doesn't depend on the frame rate. Several instances on a page now share one frame. No breaking changes.
+
 ### Added
 
 - `resting`, and `rest` and `wake` events, say when the nodes have settled and when they start moving again, so code that waits for the effect to go still no longer has to check every node each frame.
 - `valueFrom()` and `valueFromIndex()` return a node's eased value, the one its styles were drawn with, so code driven from the effect follows `attack` and `decay`. Unlike `getNodeIndexData(i, "lastDelta")`, they copy nothing, so they suit a `redraw` listener that reads every node. `distanceFrom()` is unchanged and still returns the value before easing.
 - A custom style's `rule` can be a CSS custom property, such as `--proximity`, so the page's CSS can do the rest with `calc()`: mix colours with `color-mix()`, scrub a paused `@keyframes` animation, or anything else that reads a number. The name is checked like any other rule, and the value is still one number plus a known unit. Custom properties aren't taken off while the nodes are measured, so one used in layout is measured with it applied. A new Mix demo shows all three.
 - A `beforeupdate` event at the start of each frame the loop draws. Changes made in a listener, such as `updateStyle()` or `setCoords()`, show in that frame, so outside animation keeps in step with the effect.
-
 - `autoUpdate: false` (a parameter and property) stops the instance running its own animation loop, so a page with its own (a GSAP ticker, a game loop) can draw the frames by calling `update(time)`. A driven `update()` does everything the loop's frame does: it measures again after a resize or scroll, and dispatches `reflow`, `wake`, `beforeupdate`, `redraw` and `rest`. A resting driven effect dispatches `wake` as soon as something changes, so the driver can sleep on `rest` and start again on `wake`. `FPS` does nothing while it's off. With `autoUpdate` on, `update()` is unchanged.
 - `easeBy: "time"` (a parameter and property) makes easing take the same time on any screen. `attack` and `decay` are then the step for a 60 Hz frame, scaled by how long each frame took, so a 120 Hz screen, an `FPS` limit or a driver that draws less often all ease at the same speed as 60 Hz. The default, `"frame"`, keeps today's easing, once per drawn frame. At 60 Hz the two are the same. `"time"` becomes the default in 5.0.
 
@@ -187,7 +190,8 @@ Measured with `npm run bench` (headless Chrome, 1,000 and 5,000 nodes, four styl
 
 - First release on npm without a pre-release tag. Earlier versions weren't recorded in a changelog.
 
-[Unreleased]: https://github.com/Adasha/proximity-effect/compare/v4.1.0...HEAD
+[Unreleased]: https://github.com/Adasha/proximity-effect/compare/v4.2.0...HEAD
+[4.2.0]: https://www.npmjs.com/package/proximity-effect/v/4.2.0
 [4.1.0]: https://www.npmjs.com/package/proximity-effect/v/4.1.0
 [4.0.0]: https://www.npmjs.com/package/proximity-effect/v/4.0.0
 [2.1.19]: https://www.npmjs.com/package/proximity-effect/v/2.1.19
