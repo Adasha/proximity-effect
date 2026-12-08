@@ -9,7 +9,7 @@
     /* no background: tiles turning in 3D would pass behind it */
     #stage { position: relative; width: 600px; height: 600px; margin: 1rem auto; perspective: 200px; transform-style: preserve-3d; }
     .tile { position: absolute; width: 30px; height: 30px; transform-style: preserve-3d; }
-    .tile > div { position: absolute; inset: 0; backface-visibility: hidden; }
+    .tile > div { position: absolute; inset: -1px; backface-visibility: hidden; }   /* faces overlap by 1px, hiding seams between tiles */
     .tile > div:first-child { background: #6730e7; }
     .tile > div:last-child  { background: #f60; transform: rotateX(180deg); }
     .controls label { display: flex; gap: 0.5rem; align-items: center; }
