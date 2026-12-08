@@ -8,7 +8,7 @@ For a security problem, please don't open a public issue: see [SECURITY.md](SECU
 
 Open an [issue](https://github.com/Adasha/proximity-effect/issues/new/choose) using the bug report template. The most useful thing you can include is the smallest piece of code that shows the problem, along with the browser and how you load the script.
 
-For a new feature, check the [roadmap](README.md#roadmap) first, then open a feature request to discuss it before writing much code.
+For a new feature, check the [roadmap](docs/roadmap.md) first, then open a feature request to discuss it before writing much code.
 
 ## Setting up
 
@@ -37,7 +37,7 @@ The demos in `demos/` import the source directly, so you can see a change withou
 - Work from the latest default branch, in a branch of your own.
 - Every bug fix needs a test that fails without it. Tests live in `tests/` and run in Vitest with jsdom.
 - Add a line to the `[Unreleased]` section of [CHANGELOG.md](CHANGELOG.md) for anything a user would notice.
-- If you change the public API, update `src/ProximityEffect.d.ts` and [docs/API.md](docs/API.md) to match. `tests/api.test.js` checks the declarations list the same members as the class, so it will tell you if they drift apart.
+- If you change the public API, update `src/ProximityEffect.d.ts` and the reference in [docs/](docs/README.md) to match. `tests/api.test.js` checks the declarations list the same members as the class, so it will tell you if they drift apart.
 - Keep the library free of runtime dependencies.
 - Check values before changing anything, and throw a `TypeError` for the wrong type or a `RangeError` for a value that isn't allowed, as the rest of the code does.
 - The effect must only ever write inline styles to the nodes it's given. It must not touch ARIA attributes, `hidden`, `tabindex`, text or the DOM structure.

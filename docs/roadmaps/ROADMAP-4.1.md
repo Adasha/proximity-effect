@@ -20,8 +20,8 @@ The four 4.1 items from the README roadmap, put in build order. Stage 1 is a ref
 
 **How it works today:**
 
-- `#randomJitter()` ([ProximityEffect.js:1825](../src/ProximityEffect.js#L1825)) rolls `random(jitter + jitterX, method)` straight into pixels, and every jitter setter calls `#calculateJitters()`, which re-rolls every node.
-- `#scatterValues(style)` ([ProximityEffect.js:1809](../src/ProximityEffect.js#L1809)) rolls scatter into the final near and far values when a style or node is added.
+- `#randomJitter()` ([ProximityEffect.js:1825](../../src/ProximityEffect.js#L1825)) rolls `random(jitter + jitterX, method)` straight into pixels, and every jitter setter calls `#calculateJitters()`, which re-rolls every node.
+- `#scatterValues(style)` ([ProximityEffect.js:1809](../../src/ProximityEffect.js#L1809)) rolls scatter into the final near and far values when a style or node is added.
 
 **Change:**
 
@@ -32,7 +32,7 @@ The four 4.1 items from the README roadmap, put in build order. Stage 1 is a ref
 - `jitterMethod` still re-rolls, since a new method needs a new shape. Each method needs its own unit roll, so changing the method has to replace it.
 - `getNodeData().jitter` and `.styles` keep their current shape and report resolved pixels and values, so nothing public changes there.
 
-**Watch for:** rolling units for every keyframe changes how many times, and in what order, `Math.random` is called. The tests that mock it at [proximity-effect.test.js:235](../tests/proximity-effect.test.js#L235), [:253](../tests/proximity-effect.test.js#L253) and [:510](../tests/proximity-effect.test.js#L510) return a constant, so they should still pass, but check any test that depends on call order.
+**Watch for:** rolling units for every keyframe changes how many times, and in what order, `Math.random` is called. The tests that mock it at [proximity-effect.test.js:235](../../tests/proximity-effect.test.js#L235), [:253](../../tests/proximity-effect.test.js#L253) and [:510](../../tests/proximity-effect.test.js#L510) return a constant, so they should still pass, but check any test that depends on call order.
 
 **Tests:**
 
@@ -40,7 +40,7 @@ The four 4.1 items from the README roadmap, put in build order. Stage 1 is a ref
 - Changing `jitterMethod` gives new jitter.
 - A node added after a jitter change gets jitter at the current size.
 
-**Docs:** [API.md:112](API.md#L112) ("Setting any of the jitter properties picks new random amounts") and [API.md:278](API.md#L278) both change. Changelog entry under *Changed*.
+**Docs:** [API.md:112](https://github.com/Adasha/proximity-effect/blob/ba82aaf7c162d3161e31cc558b7e74e9848883cd/docs/API.md#L112) ("Setting any of the jitter properties picks new random amounts") and [API.md:278](https://github.com/Adasha/proximity-effect/blob/ba82aaf7c162d3161e31cc558b7e74e9848883cd/docs/API.md#L278) both change. Changelog entry under *Changed*.
 
 ## Stage 2: `updateStyle(name, keyframes)`
 
@@ -74,8 +74,8 @@ updateStyle(name, keyframes) // → boolean, true if anything was updated
 
 | Value | Where |
 | --- | --- |
-| `threshold`, `runoff` | the destructure in `update()` ([ProximityEffect.js:2076](../src/ProximityEffect.js#L2076)) |
-| `offsetX`, `offsetY` and jitter | `#applyOffset()` ([ProximityEffect.js:1711](../src/ProximityEffect.js#L1711)): `measured - offset * scaleEffect + jitterUnit * (jitter + jitterX) * scaleEffect` |
+| `threshold`, `runoff` | the destructure in `update()` ([ProximityEffect.js:2076](../../src/ProximityEffect.js#L2076)) |
+| `offsetX`, `offsetY` and jitter | `#applyOffset()` ([ProximityEffect.js:1711](../../src/ProximityEffect.js#L1711)): `measured - offset * scaleEffect + jitterUnit * (jitter + jitterX) * scaleEffect` |
 | px style values and their scatter | when each node's cached `near` and `far` are resolved: `translateX/Y/Z`, `blur`, and custom styles with `unit: "px"` |
 
 `min` and `max` are clamped before scaling, since they're in the style's own units at the size it was written for.
@@ -90,7 +90,7 @@ updateStyle(name, keyframes) // → boolean, true if anything was updated
 
 **Goal:** on touch screens a tap leaves the effect where the finger was, instead of flickering back to rest.
 
-**How it works today:** `#pointerOut()` ([ProximityEffect.js:2019](../src/ProximityEffect.js#L2019)) clears `#pointer` when `relatedTarget` is null (the pointer left the page, or a touch or pen lifted), and so does `blur`. `#pointer` is in viewport coordinates.
+**How it works today:** `#pointerOut()` ([ProximityEffect.js:2019](../../src/ProximityEffect.js#L2019)) clears `#pointer` when `relatedTarget` is null (the pointer left the page, or a touch or pen lifted), and so does `blur`. `#pointer` is in viewport coordinates.
 
 **API:** `pointerLeave`, a getter and setter plus a constructor param, `"rest"` (default, today's behaviour) or `"hold"`. Anything else throws a `RangeError`, as for `direction`.
 
@@ -102,7 +102,7 @@ updateStyle(name, keyframes) // → boolean, true if anything was updated
 - `blur` still rests in both modes, since switching tabs means you've stopped looking.
 - The next `pointerdown` or `pointermove` replaces the held point.
 - `pointercancel` fires when a touch turns into a scroll. It's followed by `pointerout`, so it's held as well, which is what we want.
-- `pointer` returns the held point in viewport coordinates, so it's no longer `null` after a touch lifts in this mode. Update [API.md:83](API.md#L83).
+- `pointer` returns the held point in viewport coordinates, so it's no longer `null` after a touch lifts in this mode. Update [API.md:83](https://github.com/Adasha/proximity-effect/blob/ba82aaf7c162d3161e31cc558b7e74e9848883cd/docs/API.md#L83).
 - Setting `pointerLeave = "rest"` drops a held point, so there's no separate method for letting go.
 
 **Interactions:** `setCoords()` and `target` still take over first (`#targetPoint()` order doesn't change). Reduced motion `"rest"` still wins.
