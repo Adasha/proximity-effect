@@ -21,9 +21,20 @@ Fixing known issues and letting other code work with the effect. No breaking cha
 
 - Stacking several instances on the same elements.
 
+Ideas, not yet put in order:
+
+- Pointer velocity: the pointer's speed, smoothed, for momentum and wind effects.
+- A falloff curve: shaping how the value changes across the `runoff` with a CSS easing (`ease-in`, `cubic-bezier()`, `linear()`) or a function, instead of a straight line.
+- Distance metrics: measuring to an element's edge instead of its centre, so large elements feel right, or an elliptical or custom distance.
+- Spring easing: stiffness and damping as an alternative to `attack` and `decay`, so values can overshoot and settle.
+- Pluggable outputs: registering new preset styles, and writing to things that aren't CSS, such as SVG attributes.
+- Pausing when off-screen: stopping an effect's loop while none of its elements are in view.
+- A Web Animations scrub mode: pointing a style at a named CSS animation and setting its playhead from the effect, including multi-step keyframes and colours.
+
 ## 5.0
 
 Breaking changes, together under one migration note:
 
 - Time-based easing (`easeBy: "time"`) becomes the default, so effects ease at the same speed on every screen.
 - `FPS` is removed. Use `easeBy: "time"`, or `autoUpdate: false` with your own loop.
+- Maybe points without elements: tracking plain `{ x, y }` points, such as canvas or WebGL particles, and reporting their values back without writing to the page.
