@@ -46,6 +46,8 @@ myLoop.add((time) => {
 
 Or just call `update()` every frame: a frame with nothing to do costs very little.
 
+The [Driven demo](../demos/driven.html) does this with a `requestAnimationFrame` loop of its own, at a rate you can lower, and moves a crosshair in step from a `beforeupdate` listener.
+
 - **With a `target`, keep calling `update()`.** Nothing reports a target element moving, so the effect checks it every frame, and rests while it's still. A driver that sleeps on `rest` won't see it move.
 - **`FPS` does nothing.** The driver sets the rate. With `easeBy: "frame"`, easing applies once per drawn frame, so it follows the driver's rate. With `easeBy: "time"`, it follows the `time` you pass, so easing takes the same time however often the driver draws.
 - **Hidden tabs are up to the driver.** The built-in loop stops while the tab is hidden; a driven effect draws whenever it's told to.
