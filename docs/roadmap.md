@@ -14,7 +14,8 @@ Fixing known issues and letting other code work with the effect. No breaking cha
 - Multiple-value CSS properties, such as colours.
 - A posterise option (`steps`), snapping the effect to a set number of even steps.
 - Per-style parameters (`threshold`, `runoff`, `invert`, `attack` and `decay`).
-- Multi-point animations: keyframes in between near and far.
+- More keyframes: values in between near and far, so a style can pass through several stops.
+- Several points: following several touches or targets at once, combined by nearest, strongest or sum. Today only the first touch counts.
 
 ## After 4.3
 
