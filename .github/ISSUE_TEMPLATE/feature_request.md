@@ -15,4 +15,4 @@ How you'd like it to work, ideally with an example of the code you'd write.
 Anything you've tried, or other ways it could work.
 
 **Anything else**
-Check the [roadmap](https://github.com/Adasha/proximity-effect#roadmap) first: multi-value properties (such as colours), a posterise option, per-style parameters, keyframes in between and multi-point animations are already planned.
+Check the [roadmap](https://github.com/Adasha/proximity-effect/blob/master/docs/roadmap.md) first: multi-value properties (such as colours), a posterise option, per-style parameters, keyframes in between and multi-point animations are already planned.

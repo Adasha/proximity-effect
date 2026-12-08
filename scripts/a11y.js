@@ -113,6 +113,12 @@ async function check(page)
     await page.evaluate(helpers);
     await page.evaluate(`new Promise((done, fail) => { const s = document.createElement("script"); s.src = "/node_modules/axe-core/axe.min.js"; s.onload = done; s.onerror = fail; document.head.append(s); })`);
 
+    // bring the middle node to the middle of the viewport, since on a long page
+    // it can start below the fold, where the mouse can't reach; centres are in
+    // viewport coordinates, measured again after the scroll
+    await page.evaluate(`scrollBy(0, pe.getNodeIndexData(Math.floor(pe.totalNodes/2), "center").y - innerHeight/2)`);
+    await page.evaluate("a11y.frames(5).then(() => a11y.settled())");
+
     // the centre the instance measures from, since a node's transformed box can be anywhere
     const centre = JSON.parse(await page.evaluate(`JSON.stringify(pe.getNodeIndexData(Math.floor(pe.totalNodes/2), "center"))`));
     const mouse  = (x, y) => page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
