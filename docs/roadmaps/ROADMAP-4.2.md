@@ -275,6 +275,8 @@ Both were looked at in headless Chrome on 2026-11-29. The size change is fixed, 
 - Shared listeners, `ResizeObserver` and `matchMedia` for several instances (stage 8 measured no gain per frame), and maybe a static `ProximityEffect.update(time)` to drive several instances as one frame.
 - From the further ideas below: pointer velocity, falloff curve, distance metric, several points, spring easing, pluggable outputs, pausing when off-screen, and a Web Animations scrub mode. Points without DOM nodes is probably 5.0.
 
+On 2026-12-08 these further ideas, apart from several points, moved to after 4.3, and points without DOM nodes to a "maybe" for 5.0 (see the [roadmap](../roadmap.md)).
+
 ## Kept for 5.0
 
 Breaking changes this plan sets up, to do together in 5.0 under one migration note ("the loop follows real time"):
