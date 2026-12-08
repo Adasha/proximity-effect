@@ -1,6 +1,6 @@
 # 4.2 plan
 
-**Status:** agenda set 2026-11-28. Stages 1 (#39), 2 (#40), 3 (#43), 4 (#45), 5 (#48), 6 (#50), 7 (#55) and 8 (#59) done. Stage 7 was cut down to a warning on 2026-11-29, with stacking instances on one node to be discussed after 4.3. Stage 8 was measured and planned on 2026-11-29, and built the same day. 4.2 is about **fixing known issues and letting other code work with the effect**. New effects (colours, `steps`, per-style params and the other ideas below) move to 4.3. No breaking changes.
+**Status:** agenda set 2026-11-28. Stages 1 (#39), 2 (#40), 3 (#43), 4 (#45), 5 (#48), 6 (#50), 7 (#55), 8 (#59) and 9 (#61) done, with fixes from a review of the branch in #62. Stage 10 (the release) started on 2026-12-08: master merged in (#67), and the README cut down to an introduction, with the full docs split by topic in `docs/`. Stage 7 was cut down to a warning on 2026-11-29, with stacking instances on one node to be discussed after 4.3. Stage 8 was measured and planned on 2026-11-29, and built the same day. 4.2 is about **fixing known issues and letting other code work with the effect**. New effects (colours, `steps`, per-style params and the other ideas below) move to 4.3. No breaking changes.
 
 As with 4.1, each stage is its own PR into a `release/4.2` branch, with its own tests, types and doc changes.
 
@@ -21,9 +21,9 @@ Stages 1 to 4 are small and independent, so they can go in any order or side by 
 
 ## Stage 1: give back only what was written
 
-**Known issue:** `destroy()` puts back each node's whole original `cssText`, so inline styles the page's own code set since then are lost ([README.md:340](../README.md#L340)). Dropping nodes from `nodes` does the same ([#restoreInlineStyle()](../src/ProximityEffect.js#L2196)).
+**Known issue:** `destroy()` puts back each node's whole original `cssText`, so inline styles the page's own code set since then are lost ([README.md:340](https://github.com/Adasha/proximity-effect/blob/ba82aaf7c162d3161e31cc558b7e74e9848883cd/README.md#L340)). Dropping nodes from `nodes` does the same ([#restoreInlineStyle()](../../src/ProximityEffect.js#L2196)).
 
-**Change:** put back, property by property, only the properties the instance has written (its style groups' rules, plus `z-index`, `touch-action`, and `perspective-origin` on the parent), using the per-rule originals that [#originalValue()](../src/ProximityEffect.js#L2183) already keeps. Remove the `style` attribute only if the node had none *and* it's empty afterwards. A property the page and the instance both write (such as `transform`) still goes back to its original: document that.
+**Change:** put back, property by property, only the properties the instance has written (its style groups' rules, plus `z-index`, `touch-action`, and `perspective-origin` on the parent), using the per-rule originals that [#originalValue()](../../src/ProximityEffect.js#L2183) already keeps. Remove the `style` attribute only if the node had none *and* it's empty afterwards. A property the page and the instance both write (such as `transform`) still goes back to its original: document that.
 
 **Why first:** stacking instances on one node needs `destroy()` to give back one instance's part and leave the others' alone. Stacking has since moved to after 4.3 ([Stacking instances on one node](#stacking-instances-on-one-node-the-full-design)), and this stands on its own as a fix.
 
@@ -41,7 +41,7 @@ From the Dandelion gaps ([section 3](#3-hooks-for-outside-code) below):
 
 ## Stage 3: a node's eased value
 
-`distanceFrom()` returns the value *before* easing ([API.md:243](API.md#L243)), so code built on it ignores `attack` and `decay`, and `getNodeIndexData(i, "lastDelta")` copies on every call.
+`distanceFrom()` returns the value *before* easing ([API.md:243](https://github.com/Adasha/proximity-effect/blob/ba82aaf7c162d3161e31cc558b7e74e9848883cd/docs/API.md#L243)), so code built on it ignores `attack` and `decay`, and `getNodeIndexData(i, "lastDelta")` copies on every call.
 
 - `valueFrom(node)` and `valueFromIndex(index)`: the eased value the styles were drawn with, with `invert` applied, no copying. `undefined` before the first frame, even with `primeDistances`.
 - Keep `distanceFrom()` as it is, and say plainly in API.md which one to use for what.
@@ -49,7 +49,7 @@ From the Dandelion gaps ([section 3](#3-hooks-for-outside-code) below):
 
 ## Stage 4: CSS custom property output
 
-**Known issue:** custom properties (`--foo`) can't be animated ([README.md:339](../README.md#L339)). Let a custom style's `rule` be `--name`: accept it in `CSS_PROPERTY` ([StyleClass.mjs:18](../src/StyleClass.mjs#L18)), and write it with `style.setProperty()` in [#writeStyles()](../src/ProximityEffect.js#L2477), since `style[rule] = value` doesn't work for custom properties. Keep 4.0's validation: the name must be a valid custom property name, and the value is still a number plus a known unit.
+**Known issue:** custom properties (`--foo`) can't be animated ([README.md:339](https://github.com/Adasha/proximity-effect/blob/ba82aaf7c162d3161e31cc558b7e74e9848883cd/README.md#L339)). Let a custom style's `rule` be `--name`: accept it in `CSS_PROPERTY` ([StyleClass.mjs:18](../../src/StyleClass.mjs#L18)), and write it with `style.setProperty()` in [#writeStyles()](../../src/ProximityEffect.js#L2477), since `style[rule] = value` doesn't work for custom properties. Keep 4.0's validation: the name must be a valid custom property name, and the value is still a number plus a known unit.
 
 This is the main integration hook for CSS: a unitless `--proximity` from 0 to 1 lets a page do the rest with `calc()`, scrub a paused `@keyframes` (see [Frame-driven animation](#frame-driven-animation-what-it-needs)), and do **colours** with `color-mix(in oklch, red calc(var(--proximity) * 100%), blue)`. That workaround is why multi-value properties can wait for 4.3. Add a demo for it.
 
@@ -59,7 +59,7 @@ Custom properties don't take part in measuring (they're paint-only unless the pa
 
 **What it's for.** Each instance runs its own `requestAnimationFrame` loop. Pages that already have a loop (a GSAP ticker, a game loop, a scheduler that keeps several things in step) want to say "draw now" themselves, so the effect's frames line up with everything else and nothing runs twice. `autoUpdate: false` (constructor param and setter) stops the instance running its own loop, and `update(time)` draws a frame for it.
 
-**How a frame works today.** The loop only runs while something is changing, and stops with `rest` when a frame changes nothing. Each loop frame ([#frame()](../src/ProximityEffect.js#L1637)) does more than draw:
+**How a frame works today.** The loop only runs while something is changing, and stops with `rest` when a frame changes nothing. Each loop frame ([#frame()](../../src/ProximityEffect.js#L1637)) does more than draw:
 
 1. checks the `FPS` limit, and skips the frame if it's too soon;
 2. remeasures nodes if a resize or scroll asked for it (and may dispatch `reflow`);
@@ -72,7 +72,7 @@ The public `update()` is only step 5: no measuring, no events, no change to `res
 
 **Where the first draft didn't hold.**
 
-- **"Easing needs the time step." It doesn't, today.** `attack` and `decay` move a node a fixed fraction of the way *per drawn frame* ([update()](../src/ProximityEffect.js#L2529)). The rAF timestamp is only used for `FPS`. So with `FPS` doing nothing in driven mode (proposed below), `time` would do nothing at all, until stage 6 gives it a real job.
+- **"Easing needs the time step." It doesn't, today.** `attack` and `decay` move a node a fixed fraction of the way *per drawn frame* ([update()](../../src/ProximityEffect.js#L2529)). The rAF timestamp is only used for `FPS`. So with `FPS` doing nothing in driven mode (proposed below), `time` would do nothing at all, until stage 6 gives it a real job.
 - **`update()` would mean two things.** A driven frame has to do steps 1 to 6, or a driven instance never remeasures after a resize and never dispatches `rest`. Today's `update()` only draws.
 - **`wake` can't tell the driver it has work to do as things stand.** It's dispatched *inside* a frame (step 4). A driver that stops calling `update()` on `rest` never runs another frame, so it never hears `wake`.
 - **`pause()` wasn't worked out.** "Call `update()` while paused" is the documented way to draw a paused effect. A driver calling it every frame would either keep a paused effect animating or, if paused instances ignored it, break that documented use.
@@ -188,11 +188,11 @@ It can't go before 5.0 (no breaking changes in 4.x), and it can't be deprecated 
 What it shows:
 
 - **The gain is real, so it stays in 4.2.** With reads first, any number of instances costs what one does. With a style that changes layout, 20 instances spend a whole frame's budget today.
-- **It isn't only the target.** The plan said the forced layout came from `getBoundingClientRect()` on the target. Reading `window.scrollX`/`scrollY` ([#followScroll()](../src/ProximityEffect.js#L2209), [#heldPoint()](../src/ProximityEffect.js#L2618)) forces it too, so instances following the pointer pay the same as ones following a target.
+- **It isn't only the target.** The plan said the forced layout came from `getBoundingClientRect()` on the target. Reading `window.scrollX`/`scrollY` ([#followScroll()](../../src/ProximityEffect.js#L2209), [#heldPoint()](../../src/ProximityEffect.js#L2618)) forces it too, so instances following the pointer pay the same as ones following a target.
 - **With paint-only styles it's style recalcs, not layouts.** Chrome lays out once either way, but recalculates style once per instance per frame (15 a frame with 20 instances). The cost is smaller, but there's still about 3 ms to win.
 - **Shared listeners, `ResizeObserver` and `matchMedia` gain nothing per frame.** Every instance still has to handle each event, and they only cost at setup. So they move to 4.3 (see [section 2](#2-a-shared-scheduler-for-all-instances-on-a-page)), and stage 8 is about the frame only. Size goes from M–L to M.
 
-**How a frame works today** (stage 5's list): each instance's own rAF callback runs `#frame()`, then `#runFrame()`. That checks `FPS`, remeasures if asked, reads the point to see whether the frame is idle, dispatches `wake` and `beforeupdate`, then [#draw()](../src/ProximityEffect.js#L2813) reads the scroll and the point again and writes the styles, then `redraw` and `rest`. Instance B's reads come after instance A's writes, so every instance after the first forces a style recalc (and a layout, if a style changes layout).
+**How a frame works today** (stage 5's list): each instance's own rAF callback runs `#frame()`, then `#runFrame()`. That checks `FPS`, remeasures if asked, reads the point to see whether the frame is idle, dispatches `wake` and `beforeupdate`, then [#draw()](../../src/ProximityEffect.js#L2813) reads the scroll and the point again and writes the styles, then `redraw` and `rest`. Instance B's reads come after instance A's writes, so every instance after the first forces a style recalc (and a layout, if a style changes layout).
 
 **Change:**
 
@@ -222,9 +222,9 @@ What it shows:
 
 **Document:**
 
-- API.md, [Several instances](API.md#several-instances): instances on a page share one animation frame, read the page before any of them writes, and cost about what one instance with all the nodes would.
-- API.md, [Events](API.md#events): the order across instances (every `beforeupdate`, then the draws, then every `redraw` and `rest`).
-- API.md, [Driving the effect from outside](API.md#driving-the-effect-from-outside): driven instances aren't part of the shared frame, so calling `update(time)` on several of them costs a forced style recalc (or layout) each.
+- API.md, [Several instances](../integration.md#several-instances): instances on a page share one animation frame, read the page before any of them writes, and cost about what one instance with all the nodes would.
+- API.md, [Events](../events.md): the order across instances (every `beforeupdate`, then the draws, then every `redraw` and `rest`).
+- API.md, [Driving the effect from outside](../integration.md#driving-the-effect-from-outside): driven instances aren't part of the shared frame, so calling `update(time)` on several of them costs a forced style recalc (or layout) each.
 - Changelog: the perf fix and the event order across instances.
 
 **Added while building it:**
@@ -251,14 +251,14 @@ What it shows:
 
 Both were looked at in headless Chrome on 2026-11-29. The size change is fixed, apart from custom properties. The filter one stays listed, with clearer wording and a workaround.
 
-**Size change made elsewhere in the same frame** ([README.md](../README.md#known-issues)).
+**Size change made elsewhere in the same frame** ([known issues](../known-issues.md)).
 
-- **Why it's missed.** The effect marks each node it resizes (`#ownResizes`), and [#resized()](../src/ProximityEffect.js) skips reports for marked nodes, since `#measure` takes the effect's styles off first. The `ResizeObserver` gives one entry per element per frame, so when other code resizes the same node in that frame, its change is skipped with the effect's. In the test page, other code widening node 0 in the effect's `redraw` left node 1's stored centre at 136 while it sat at 192, until the next trigger. The same change one frame later was caught.
+- **Why it's missed.** The effect marks each node it resizes (`#ownResizes`), and [#resized()](../../src/ProximityEffect.js) skips reports for marked nodes, since `#measure` takes the effect's styles off first. The `ResizeObserver` gives one entry per element per frame, so when other code resizes the same node in that frame, its change is skipped with the effect's. In the test page, other code widening node 0 in the effect's `redraw` left node 1's stored centre at 136 while it sat at 192, until the next trigger. The same change one frame later was caught.
 - **Fixed, at a cost that's fine.** The effect's own resizes now count too, and the remeasure still waits until the nodes settle, so a size-changing effect is measured once each time it goes still. That's about 15 ms for 1000 nodes animating `width`, taking that frame from about 17 ms to 33 ms. It's the first frame with nothing left to draw, so only other animation on the page could show it, and pages where the effect's resizing changes the page's size already paid for it.
 - **Except custom properties.** They're left on while measuring, so if the page lays out with one, counting its resizes could measure, move and ease again in a loop. Nodes a custom property resized are still skipped for that frame (`#customResizes`), so the same-frame case stays listed for them, with the workaround: call `setCenterPoints()` after changing a node's size.
 - **Found on the way, and fixed.** The nodes were observed by content box, so other code changing a node's padding or border, which moves the nodes after it, was never noticed, in any frame. They're observed by border box now (`observe(node, { box: "border-box" })`), which catches it, and costs nothing more. The page (`document.documentElement`) is still observed by content box.
 
-**`position: fixed` inside a filtered node** ([README.md](../README.md#known-issues)).
+**`position: fixed` inside a filtered node** ([known issues](../known-issues.md)).
 
 - **What really happens.** It isn't measuring slightly out of place. Any `filter` other than `none` makes the element the containing block for `position: fixed` elements inside it, so the fixed node is drawn somewhere else (300 px away in the test page). The first measure comes before the filter is written, so the centre is the old place. The next remeasure (any scroll, since a fixed node is remeasured on scroll) finds the new one, and from then on it's right.
 - **Taking `filter` off while measuring** would make the two measures agree, but on the place where the node isn't drawn, so the pointer would have to be away from it. And with only paint styles, `#measure` writes nothing today, so it would add a layout on every measuring frame. It only helps when the same instance writes the filter, too: when a wrapper's instance writes it (the usual case), this instance can't see the change.
@@ -306,8 +306,8 @@ No browser has a pointer-driven animation timeline (only scroll- and view-driven
 
 The three building blocks, in order of how much they enable:
 
-1. **Per-node value hook.** Gives user code each node's **eased** value, so it can drive anything. Today `redraw` plus `distanceFrom()` comes close, but `distanceFrom()` is the value *before* easing ([API.md:243](API.md#L243)), so a hook built on it ignores `attack` and `decay`. Options: expose the eased value (for example in node data or a `distanceFrom(node, { eased: true })`), and/or a per-node callback called from `#writeStyles()`. Decide whether it reports the posterised value when `steps` is on (it probably should, so everything driven from the effect steps together).
-2. **CSS custom property output.** Let a custom style write to `--name`. That needs two changes: `CSS_PROPERTY` in [StyleClass.mjs:18](../src/StyleClass.mjs#L18) has to accept `--name`, and `#writeStyles()` ([ProximityEffect.js:2477](../src/ProximityEffect.js#L2477)) has to use `style.setProperty()`, since `style[rule] = value` doesn't work for custom properties. A unitless `--proximity` from 0 to 1 then lets CSS do the rest with `calc()`, including scrubbing paused `@keyframes`. Lifts the "custom properties aren't supported" limit in [README.md:339](../README.md#L339).
+1. **Per-node value hook.** Gives user code each node's **eased** value, so it can drive anything. Today `redraw` plus `distanceFrom()` comes close, but `distanceFrom()` is the value *before* easing ([API.md:243](https://github.com/Adasha/proximity-effect/blob/ba82aaf7c162d3161e31cc558b7e74e9848883cd/docs/API.md#L243)), so a hook built on it ignores `attack` and `decay`. Options: expose the eased value (for example in node data or a `distanceFrom(node, { eased: true })`), and/or a per-node callback called from `#writeStyles()`. Decide whether it reports the posterised value when `steps` is on (it probably should, so everything driven from the effect steps together).
+2. **CSS custom property output.** Let a custom style write to `--name`. That needs two changes: `CSS_PROPERTY` in [StyleClass.mjs:18](../../src/StyleClass.mjs#L18) has to accept `--name`, and `#writeStyles()` ([ProximityEffect.js:2477](../../src/ProximityEffect.js#L2477)) has to use `style.setProperty()`, since `style[rule] = value` doesn't work for custom properties. A unitless `--proximity` from 0 to 1 then lets CSS do the rest with `calc()`, including scrubbing paused `@keyframes`. Lifts the "custom properties aren't supported" limit in [README.md:339](https://github.com/Adasha/proximity-effect/blob/ba82aaf7c162d3161e31cc558b7e74e9848883cd/README.md#L339).
 3. **`steps` (posterise).** See below. Combined with 1 and 2, it gives stepped versions of every approach in the table.
 
 A built-in Web Animations scrub mode (point a style at a named CSS animation and set `currentTime`) could follow later. It's the one place where the library doing the work beats a hook, since it would handle multi-step keyframes, colours and easing without the single-number limit. But it isn't needed for 4.2 if the hook exists.
@@ -327,14 +327,14 @@ effect.addStyle({ rule: "backgroundPositionX", unit: "px" },
 - **Snap after easing.** Snap the eased distance (as proposed), so `attack` and `decay` still decide *when* the value changes, but no in-between values reach the property. Easing has to keep running on the unsnapped value, or it would stick at a step. Snap only the copy that's written. Only write when the snapped value changes, which also means fewer writes than smooth output.
 - **Stay on the grid.** Two linear keyframes land on step boundaries. A non-zero `scatter` on a stepped style moves each node off the grid, and 4.3's multi-point keyframes could too if their stops aren't on step boundaries. Document both. Decide whether stepping applies to the distance (simple, as now) or to the output value. Distance is the general choice. Output-value stepping is only worth it if multi-point keyframes make it necessary.
 - **Round stepped px output.** Float drift such as `-383.9999px` can show a one-pixel sliver of the next frame.
-- **`zIndex`.** It's derived from the same distance ([ProximityEffect.js:2502](../src/ProximityEffect.js#L2502)). Decide whether it follows the global `steps`.
+- **`zIndex`.** It's derived from the same distance ([ProximityEffect.js:2502](../../src/ProximityEffect.js#L2502)). Decide whether it follows the global `steps`.
 - **Performance note for the docs.** `background-position` repaints, unlike transforms and filters, but stepping means it repaints only at step boundaries.
 
 ## Per-style parameters: design notes
 
-Per-style `threshold`, `runoff`, `invert`, `attack`, `decay` (and `steps`, above) are rejected today by `FUTURE_PARAMS` in [StyleClass.mjs:132](../src/StyleClass.mjs#L132). The cost is in semantics, not speed: the per-frame maths is tiny next to building style strings and the browser's restyle.
+Per-style `threshold`, `runoff`, `invert`, `attack`, `decay` (and `steps`, above) are rejected today by `FUTURE_PARAMS` in [StyleClass.mjs:132](../../src/StyleClass.mjs#L132). The cost is in semantics, not speed: the per-frame maths is tiny next to building style strings and the browser's restyle.
 
-**Two kinds of parameter.** Today [update()](../src/ProximityEffect.js#L2388) works out one `hypot`, one normalised distance and one eased value (`lastDelta`) per node, then lerps each style in [#writeStyles()](../src/ProximityEffect.js#L2477).
+**Two kinds of parameter.** Today [update()](../../src/ProximityEffect.js#L2388) works out one `hypot`, one normalised distance and one eased value (`lastDelta`) per node, then lerps each style in [#writeStyles()](../../src/ProximityEffect.js#L2477).
 
 | Param | Acts on | Needs its own easing state? |
 | --- | --- | --- |
@@ -352,13 +352,13 @@ Per-style `threshold`, `runoff`, `invert`, `attack`, `decay` (and `steps`, above
 
 **Open questions.**
 
-1. **Inheritance.** An unset per-style value follows the global one live, so `effect.runoff = 300` still reaches styles that don't set it. Rebuild the channel table in [#groupStyles()](../src/ProximityEffect.js#L1965) and when a relevant global setter runs. `scaleEffect` applies to per-style `threshold` and `runoff` too.
+1. **Inheritance.** An unset per-style value follows the global one live, so `effect.runoff = 300` still reaches styles that don't set it. Rebuild the channel table in [#groupStyles()](../../src/ProximityEffect.js#L1965) and when a relevant global setter runs. `scaleEffect` applies to per-style `threshold` and `runoff` too.
 2. **Distance APIs.** `distanceFrom()`, `getNodeData("distance" | "lastDelta")` and `zIndex` assume one distance per node. Simplest: they report the global channel, plus a per-style form such as `distanceFrom(node, { style: id })`. Design this with the per-node value hook above.
 3. **Rest and change detection.** `#changed` and `#resting()` must cover every channel. Mostly falls out of setting `changed` per channel in the loop.
 4. **`updateStyle()` moving a style between channels.** Seed the new channel from the style's current eased value to avoid a jump, or accept and document the jump.
 5. **Per-style `direction`?** Not in the list, but cheap: compute `hypot` or the single axis lazily per channel.
 
-**Size.** Roughly 60 to 100 lines for the loop and channel table, a similar amount for validation, inheritance and API changes (including `.d.ts`, the API.md limit at [API.md:290](API.md#L290) and the `RangeError` row), and more again in tests: inheritance, live global changes, mixed channels in one transform group, and rest detection.
+**Size.** Roughly 60 to 100 lines for the loop and channel table, a similar amount for validation, inheritance and API changes (including `.d.ts`, the API.md limit at [API.md:290](https://github.com/Adasha/proximity-effect/blob/ba82aaf7c162d3161e31cc558b7e74e9848883cd/docs/API.md#L290) and the `RangeError` row), and more again in tests: inheritance, live global changes, mixed channels in one transform group, and rest detection.
 
 ## Stacking instances on one node: the full design
 
@@ -368,13 +368,13 @@ Per-style `threshold`, `runoff`, `invert`, `attack`, `decay` (and `steps`, above
 
 **What breaks today.** The bug in [section 1](#1-several-instances-on-the-same-node-a-bug-before-an-optimisation) below covers two problems: writes clobber each other's `transform` and `filter`, and each instance measures the node with the other's output on it. Checking the code turned up more:
 
-- **Originals are saved too late.** [#createNodeData()](../src/ProximityEffect.js#L2308) saves the node's `cssText` when each instance takes the node on. If B arrives after A has drawn, B's "original" `transform` is A's output. B's `destroy()` then puts A's old output back, and B's measuring pass writes it on as though it were the rest state.
+- **Originals are saved too late.** [#createNodeData()](../../src/ProximityEffect.js#L2308) saves the node's `cssText` when each instance takes the node on. If B arrives after A has drawn, B's "original" `transform` is A's output. B's `destroy()` then puts A's old output back, and B's measuring pass writes it on as though it were the rest state.
 - **Shared clean-up isn't counted.** With `touchDrag: true` on both, A's `destroy()` gives the nodes their original `touch-action` back while B still needs `pinch-zoom`, so B's drags scroll the page. `perspectiveOrigin` on a shared parent and a shared `touchDrag` element have the same problem, and the second instance also saves the first's value as the original.
-- **The `ResizeObserver` is fooled.** `#ownResizes` (now `#customResizes`) belongs to one instance ([#resized()](../src/ProximityEffect.js#L1711)), so B treats A's `width` writes as size changes made elsewhere and remeasures every time A animates.
+- **The `ResizeObserver` is fooled.** `#ownResizes` (now `#customResizes`) belongs to one instance ([#resized()](../../src/ProximityEffect.js#L1711)), so B treats A's `width` writes as size changes made elsewhere and remeasures every time A animates.
 - **Any func group can clash, not just `transform` and `filter`.** Every rule whose styles have a `func` is written as one string, so a custom style on `backdropFilter` with `func: "blur"` clashes too.
 - **Plain properties can't be combined.** Two instances writing `opacity`, `width` or the same `--name` can only have one value.
 - **`perspective` has to come first.** Each instance puts its own `perspective()` at the front of its transform. A combined string can only have one there.
-- **Taking a style away wipes the other owner's part.** [removeStyle()](../src/ProximityEffect.js#L1177), dropping a node from `nodes` and `destroy()` all put the original value back, which also removes the other instance's part of the same property.
+- **Taking a style away wipes the other owner's part.** [removeStyle()](../../src/ProximityEffect.js#L1177), dropping a node from `nodes` and `destroy()` all put the original value back, which also removes the other instance's part of the same property.
 
 **Decided:**
 
@@ -417,8 +417,8 @@ Per-style `threshold`, `runoff`, `invert`, `attack`, `decay` (and `steps`, above
 
 Two instances on one node break each other today:
 
-- **Writes clobber.** [#writeStyles()](../src/ProximityEffect.js#L2477) sets `style[group.rule]` to a whole string, so for `transform` and `filter` the last instance to write wins: one instance's `scale` and another's `rotate` never show together. Dandelion avoided this by giving each instance its own elements (the flower's lean is on a wrapper).
-- **Measuring sees the other's output.** [#measure()](../src/ProximityEffect.js#L1646) takes off only its own box-moving rules. If A animates only `filter` and B animates `transform` on the same node, A measures the node where B has moved it, so A's effect follows B's output and can feed back on itself.
+- **Writes clobber.** [#writeStyles()](../../src/ProximityEffect.js#L2477) sets `style[group.rule]` to a whole string, so for `transform` and `filter` the last instance to write wins: one instance's `scale` and another's `rotate` never show together. Dandelion avoided this by giving each instance its own elements (the flower's lean is on a wrapper).
+- **Measuring sees the other's output.** [#measure()](../../src/ProximityEffect.js#L1646) takes off only its own box-moving rules. If A animates only `filter` and B animates `transform` on the same node, A measures the node where B has moved it, so A's effect follows B's output and can feed back on itself.
 
 Fix with a module-level registry, a `WeakMap` from node to the instances on it:
 
@@ -431,7 +431,7 @@ Open: whether `perspective` and `zIndex` compose (probably the first owner's win
 
 ### 2. A shared scheduler for all instances on a page
 
-No API change. Each instance has its own rAF loop ([#start()](../src/ProximityEffect.js#L1457)), seven document/window listeners, a `ResizeObserver` ([line 1400](../src/ProximityEffect.js#L1400)) and a `matchMedia` query. With several instances, each reads then writes in turn. With a `target`, [update()](../src/ProximityEffect.js#L2388) reads `getBoundingClientRect()` after another instance has already written that frame, which forces a fresh layout per instance per frame.
+No API change. Each instance has its own rAF loop ([#start()](../../src/ProximityEffect.js#L1457)), seven document/window listeners, a `ResizeObserver` ([line 1400](../../src/ProximityEffect.js#L1400)) and a `matchMedia` query. With several instances, each reads then writes in turn. With a `target`, [update()](../../src/ProximityEffect.js#L2388) reads `getBoundingClientRect()` after another instance has already written that frame, which forces a fresh layout per instance per frame.
 
 - One loop does every awake instance's reads (scroll, target rects, measurements), then every instance's writes.
 - Shared listeners, `ResizeObserver` and `matchMedia`. Each instance registers with the scheduler and leaves it on `destroy()`. **Moved to 4.3:** measuring showed they gain nothing per frame (see stage 8). A shared `ResizeObserver` also needs care: observing an element twice gives no second first report, so the skip-the-first-report logic has to move from the instance to the element.
@@ -442,7 +442,7 @@ No API change. Each instance has its own rAF loop ([#start()](../src/ProximityEf
 
 Gaps hit while building Dandelion:
 
-- **Rest state.** The demo polls every node's `lastDelta` each frame to see whether an instance is moving, which is O(n) per instance per frame in user code. The instance already knows ([#resting()](../src/ProximityEffect.js#L1618)): add a `resting` getter and `wake`/`rest` events (stage 2).
+- **Rest state.** The demo polls every node's `lastDelta` each frame to see whether an instance is moving, which is O(n) per instance per frame in user code. The instance already knows ([#resting()](../../src/ProximityEffect.js#L1618)): add a `resting` getter and `wake`/`rest` events (stage 2).
 - **Pre-frame hook.** The demo's wind loop runs in its own rAF, so its `updateStyle()` calls land a frame before or after the effect's frame. A `beforeupdate` event, or the shared scheduler (2) offering a tick to subscribe to, keeps outside code in step.
 - **Driving it from outside.** `autoUpdate: false` plus `update(time)`, for GSAP tickers, game loops or a page's own scheduler. Check how this works with `pause()` and the sleep logic.
 - **Pointer velocity.** Momentum and wind effects all work out pointer speed themselves. Expose `pointerVelocity` (px/ms, smoothed), on the instance or the shared input.
