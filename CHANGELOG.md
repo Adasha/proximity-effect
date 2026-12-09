@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
-## [4.2.0] - 2026-12-08
+## [4.2.0] - 2026-12-09
 
 For working with other code on the page: CSS custom properties, rest events, a pre-frame hook, driving the effect from your own loop, and easing that doesn't depend on the frame rate. Several instances on a page now share one frame. No breaking changes.
 
