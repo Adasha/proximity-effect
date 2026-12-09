@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Driven: ProximityEffect demo</title>
+<link rel="stylesheet" href="demo.css">
+<style>
+    #stage { display: grid; grid-template-columns: repeat(12, 1fr); gap: 10px; width: 600px; max-width: 100%; margin: 1rem auto; padding: 10px; }
+    #stage div { aspect-ratio: 1; border-radius: 50%; background: #2a7fd4; }
+    .controls label { display: flex; gap: 0.5rem; align-items: center; }
+    output { min-width: 3em; }
+    /* drawn by the page's own loop, in the same frames as the effect */
+    #crosshair { position: fixed; left: 0; top: 0; width: 0; height: 0; pointer-events: none; visibility: hidden; }
+    #crosshair::before, #crosshair::after { content: ""; position: absolute; background: #e33; }
+    #crosshair::before { left: -12px; top: -1px; width: 24px; height: 2px; }
+    #crosshair::after  { left: -1px; top: -12px; width: 2px; height: 24px; }
+</style>
+</head>
+<body>
+<nav><a href="index.html">All demos</a></nav>
+<main>
+    <h1>Driven</h1>
+    <p>This effect has <code>autoUpdate: false</code>, so it has no animation loop of its own. The page runs one instead, as a game or an animation library would, and draws the effect from it by calling <code>update(time)</code>. The red crosshair is moved by the same loop, in a <code>beforeupdate</code> listener, so it's always drawn in the same frame as the dots.</p>
+    <p>The loop only runs while there's something to draw: it stops on the effect's <code>rest</code> event and starts again on <code>wake</code>. Watch the driver line below while you move the pointer and leave it still.</p>
+    <p>Lower the draw rate to see what a slower loop does. With <code>easeBy</code> set to <code>frame</code>, the dots ease a step each frame, so at 10 frames a second they take much longer to settle. With <code>time</code>, they take the same time at any rate, only in fewer, bigger steps.</p>
+    <p>On a touch screen, dragging over the dots moves the point, since <code>touchDrag</code> is set to the stage; scroll the page from outside it.</p>
+
+    <div class="controls">
+        <button type="button" id="pause" aria-pressed="false">Pause effect</button>
+        <label>Draw rate
+            <select id="rate">
+                <option value="0">every frame</option>
+                <option value="30">30 a second</option>
+                <option value="15">15 a second</option>
+                <option value="10">10 a second</option>
+            </select>
+        </label>
+        <label>easeBy
+            <select id="easeBy">
+                <option value="frame">frame</option>
+                <option value="time">time</option>
+            </select>
+        </label>
+        <span>Driver: <output id="driver"></output></span>
+        <span>Frames drawn: <output id="frames">0</output></span>
+    </div>
+
+    <div id="stage" class="stage" aria-hidden="true"></div>
+</main>
+<div id="crosshair" aria-hidden="true"></div>
+
+<script type="module">
+import ProximityEffect from "../src/ProximityEffect.js";
+import { demo } from "./demo.js";
+
+const stage     = document.getElementById("stage"),
+      crosshair = document.getElementById("crosshair"),
+      driver    = document.getElementById("driver"),
+      frames    = document.getElementById("frames"),
+      rate      = document.getElementById("rate"),
+      easeBy    = document.getElementById("easeBy");
+
+for (let i=0; i<96; i++)
+{
+    stage.append(document.createElement("div"));
+}
+
+const pe = new ProximityEffect(stage.children, {
+    threshold:  40,
+    runoff:    160,
+    attack:      0.15,
+    decay:       0.05,
+    // no loop of its own: the page's loop below calls update()
+    autoUpdate: false,
+    // a finger dragging over the stage moves the point instead of scrolling
+    touchDrag:  stage,
+});
+pe.addStyle("scale",      [1.6, 1]);
+pe.addStyle("brightness", [160, 70]);
+
+
+// the page's own loop, which could be drawing anything else as well
+let running = false,
+    last    = -Infinity;
+
+function tick(time)
+{
+    if (!running)
+    {
+        return;
+    }
+    requestAnimationFrame(tick);
+
+    // at a lower rate, skip frames until it's time for the next one
+    // (with 1ms to spare, since frame times wobble)
+    const every = rate.value==="0" ? 0 : 1000/Number(rate.value);
+    if (time-last < every-1)
+    {
+        return;
+    }
+    last = time;
+
+    // while paused, update() would draw with no events, so rest would never come
+    if (!pe.paused)
+    {
+        pe.update(time);
+    }
+}
+
+function start()
+{
+    if (!running)
+    {
+        running = true;
+        driver.textContent = "running";
+        requestAnimationFrame(tick);
+    }
+}
+
+// sleep while the effect has nothing to draw, and start again when it does
+pe.addEventListener("rest", () =>
+{
+    running = false;
+    driver.textContent = "sleeping";
+});
+pe.addEventListener("wake", start);
+
+// runs at the start of each frame the loop draws, so the crosshair moves in step
+pe.addEventListener("beforeupdate", () =>
+{
+    const p = pe.pointer;
+    crosshair.style.visibility = p ? "visible" : "hidden";
+    if (p)
+    {
+        crosshair.style.transform = `translate(${p.x}px, ${p.y}px)`;
+    }
+});
+
+let count = 0;
+pe.addEventListener("redraw", () => { frames.textContent = ++count; });
+
+easeBy.value = pe.easeBy;
+easeBy.addEventListener("input", () => { pe.easeBy = easeBy.value; });
+
+// keep calling update() until the effect is ready and has drawn its first frame
+start();
+
+demo(pe);
+</script>
+</body>
+</html>

@@ -15,12 +15,61 @@ import * as Validate from './validate.mjs';
 // A custom style's rule can be camelCase or kebab-case, so rules are compared
 // by their camelCase form: "letter-spacing" and "letterSpacing" are one
 // property, as are "-webkit-filter" and "webkitFilter". Styles are still
-// written with the spelling they were given.
-const ruleKey = (rule) => rule.replace(/^-/, "").replace(/-([a-z0-9])/g, (_, c) => c.toUpperCase());
+// written with the spelling they were given. Custom properties (--name) are
+// case-sensitive and have no camelCase form, so they're their own key.
+const isCustomProperty = (rule) => rule.startsWith("--");
+const ruleKey = (rule) => isCustomProperty(rule)
+    ? rule
+    : rule.replace(/^-/, "").replace(/-([a-z0-9])/g, (_, c) => c.toUpperCase());
+
+// Read and write one property of an inline style. Custom properties aren't
+// members of CSSStyleDeclaration, so they go through the property methods.
+const readRule = (style, rule) => isCustomProperty(rule) ? style.getPropertyValue(rule) : style[rule];
+const writeRule = (style, rule, value) =>
+{
+    if (isCustomProperty(rule))
+    {
+        style.setProperty(rule, value);
+    }
+    else
+    {
+        style[rule] = value;
+    }
+};
+
+// The dashed name the property methods take: "webkitTransform" is
+// "-webkit-transform". Only used for priorities, so a name it gets wrong reads
+// as no priority and the value is still written through writeRule.
+const cssName = (rule) =>
+{
+    if (isCustomProperty(rule))
+    {
+        return rule;
+    }
+    const key = ruleKey(rule);
+    return key==="cssFloat"
+        ? "float"
+        : key.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`).replace(/^(webkit|moz|ms)-/, "-$1-");
+};
+
+// write back an original inline declaration, keeping !important if it had it
+const writeOriginal = (style, rule, { value, priority }) =>
+{
+    if (priority)
+    {
+        style.setProperty(cssName(rule), value, priority);
+    }
+    else
+    {
+        writeRule(style, rule, value);
+    }
+};
 
 // properties that don't move or resize an element's box, so nodes can be
-// measured without taking them off first (as rule keys)
+// measured without taking them off first (as rule keys). Custom properties
+// count as paint-only too (see #measure).
 const PAINT_ONLY_RULES = new Set(["filter", "webkitFilter", "backdropFilter", "webkitBackdropFilter", "opacity", "zIndex"]);
+const paintOnly = (key) => PAINT_ONLY_RULES.has(key) || isCustomProperty(key);
 
 // properties that can't change an element's size, so writing them never
 // makes the ResizeObserver report (as rule keys)
@@ -28,6 +77,46 @@ const SIZE_NEUTRAL_RULES = new Set([...PAINT_ONLY_RULES, "transform", "webkitTra
 
 // the transform spellings a perspective() is put in front of (as rule keys)
 const TRANSFORM_RULES = new Set(["transform", "webkitTransform"]);
+
+// Which instances use each element, by what they write on it: the nodes, an
+// element passed as touchDrag (touch-action) and the perspectiveOrigin parent
+// (perspective-origin). Two instances in the same role overwrite each other,
+// so the second warns. Roles are kept apart because one instance's node can be
+// another's perspectiveOrigin parent without a clash, as with a wrapper.
+// Only instances from this copy of the module are seen.
+const USERS = Object.freeze({
+    node:         new WeakMap(),
+    dragArea:     new WeakMap(),
+    originParent: new WeakMap(),
+});
+
+// One frame's layout reads, shared by every instance in a read phase, so the
+// page is read once however many instances there are: the page scroll, and
+// the centre of each target element. Each is read the first time it's asked for.
+function frameReads()
+{
+    let scroll = null;
+    const centers = new Map();
+    return {
+        scroll: () => scroll ??= { x: window.scrollX, y: window.scrollY },
+        center(el)
+        {
+            let center = centers.get(el);
+            if (!center)
+            {
+                const b = el.getBoundingClientRect();
+                center = { x: (b.left + b.right)*0.5, y: (b.top + b.bottom)*0.5 };
+                centers.set(el, center);
+            }
+            return center;
+        },
+    };
+}
+
+// an exception in one instance's part of the shared frame is reported, and the others still draw
+const reportFrameError = (err) => typeof reportError==="function"
+    ? reportError(err)
+    : queueMicrotask(() => { throw err; });
 
 // the public node data fields, each read as a copy (see getNodeData)
 const point = (p) => p && { x: p.x, y: p.y };
@@ -46,13 +135,16 @@ const NODE_DATA = Object.freeze({
 
 /**
  * Animates CSS properties of many elements by their distance from the pointer or a target.
- * @version 4.1.0
+ * @version 4.2.0
  * @author Adam Shailer <adasha76@outlook.com>
  * @class
  * @extends EventTarget
  * @fires ProximityEffect#ready
  * @fires ProximityEffect#redraw
  * @fires ProximityEffect#reflow
+ * @fires ProximityEffect#beforeupdate
+ * @fires ProximityEffect#wake
+ * @fires ProximityEffect#rest
  */
 export default class ProximityEffect extends EventTarget
 {
@@ -60,11 +152,29 @@ export default class ProximityEffect extends EventTarget
     #VALID_DIRECTIONS       = new Set(["both", "horizontal", "vertical"]);
     #VALID_REDUCED_MOTION   = new Set(["rest", "snap", "ignore"]);
     #VALID_POINTER_LEAVE    = new Set(["rest", "hold"]);
+    #VALID_EASE_BY          = new Set(["frame", "time"]);
     #DEFAULT_DIRECTION      = "both";
     #DEFAULT_TOLERANCE      = 0.0001;
     #DEFAULT_RUNOFF         = 100;
     #DEFAULT_SCATTER_METHOD = "uniform";
     #DEFAULT_JITTER_METHOD  = "uniform";
+    // the time step of a frame with no clock to measure it by, in ms
+    #NOMINAL_FRAME          = 1000/60;
+    // the longest time step a frame can take, so a hitch or a returning tab doesn't jump
+    #MAX_FRAME              = 100;
+    // the shortest time step easing by time uses, so a frame drawn twice at the
+    // same time still moves, and the effect doesn't rest before it arrives
+    #MIN_FRAME              = 1;
+    // frames in a row the shared loop retries an instance that throws, so a
+    // one-off error recovers and a lasting one isn't reported every frame
+    #MAX_FRAME_RETRIES      = 3;
+
+    // One animation frame for every instance on the page (from this copy of
+    // the module): the instances due a frame, in the order they asked for one,
+    // and the pending requestAnimationFrame. Driven instances never join it.
+    static #due = new Set();
+    static #frameId = null;
+    static #onFrame = (timestamp) => ProximityEffect.#sharedFrame(timestamp);
 
 
     #globalParams = {};
@@ -84,20 +194,31 @@ export default class ProximityEffect extends EventTarget
     #abort = new AbortController();
     #shadowRoots = new Map();
     #resizeObserver = null;
-    #frameId = null;
+    // the last frame the FPS limit let through; kept across rests
     #lastFrameTime;
+    // the clock time of the last frame drawn since the effect woke, for the
+    // time step; undefined while resting
+    #lastDrawTime;
+    // with autoUpdate off, a wake waiting for its microtask
+    #wakeQueued = false;
+    // frames in a row the shared loop has dropped this instance from by a throw
+    #frameFailures = 0;
     #needsMeasure = false;
     #needsPinnedMeasure = false;
     #measureWhenSettled = false;
-    #ownResizes = new Set();
+    #customResizes = new Set();
     #sizeReported = new WeakSet();
     #scrollX = 0;
     #scrollY = 0;
     #needsRewrite = true;
     #awake = false;
+    #atRest = false;
     #lastTargetPoint = null;
     #changed = false;
     #scratchStyle;
+    // the inline properties the instance has written and not yet put back,
+    // rule key => spelling, so destroy() and dropped nodes give back only these
+    #written = new Map();
     #prefersReducedMotion = false;
     // the parent whose perspective-origin is set, and its own inline value
     #originParent = null;
@@ -105,6 +226,8 @@ export default class ProximityEffect extends EventTarget
     // the touchDrag container, and its own inline touch-action
     #dragArea = null;
     #dragAreaValue = "";
+    // whether this instance has warned about sharing an element with another
+    #warnedShared = false;
 
     // stable listener references, so they can all be removed
     #onPointerMove  = (evt) => this.#pointerMove(evt);
@@ -115,7 +238,6 @@ export default class ProximityEffect extends EventTarget
     #onResize       = (entries) => this.#resized(entries);
     #onScroll       = (evt) => this.#scrolled(evt);
     #onVisibility   = () => this.#visibilityChange();
-    #onFrame        = (timestamp) => this.#frame(timestamp);
 
 
 
@@ -132,6 +254,7 @@ export default class ProximityEffect extends EventTarget
      * @param {string}  [params.direction="both"] - The effect direction, one of "both", "horizontal" or "vertical".
      * @param {number}  [params.attack=1] - The easing rate (0 to 1) as the target approaches. 1 is no easing.
      * @param {number}  [params.decay=1] - The easing rate (0 to 1) as the target moves away. 1 is no easing.
+     * @param {string}  [params.easeBy="frame"] - What attack and decay are measured by: "frame" (each drawn frame, so easing is faster on faster screens) or "time" (each 60th of a second, the same on any screen).
      * @param {number}  [params.scaleEffect=1] - A multiplier for every pixel distance in the effect: threshold, runoff, offsets, jitter and px style values. Negative values become 0.
      * @param {number}  [params.offsetX=0] - The global horizontal offset, in pixels. A positive value moves each node's centre left.
      * @param {number}  [params.offsetY=0] - The global vertical offset, in pixels. A positive value moves each node's centre up.
@@ -140,7 +263,8 @@ export default class ProximityEffect extends EventTarget
      * @param {number}  [params.jitterY=0] - The effect jitter for the Y axis only, in pixels.
      * @param {string}  [params.jitterMethod="uniform"] - The random method for generating jitter values, "uniform" or "normal" ("gaussian" is an alias).
      * @param {number}  [params.tolerance=0.0001] - How close (0 to 1) eased distances must get to their target before snapping to it.
-     * @param {number|null|false} [params.FPS] - A frame rate limit, or null, false or 0 to follow the screen refresh.
+     * @param {number|null|false} [params.FPS] - Deprecated: use easeBy "time" for the same easing speed on every screen, or autoUpdate false to set the frame rate. A frame rate limit, or null, false or 0 to follow the screen refresh. Does nothing while autoUpdate is off.
+     * @param {boolean} [params.autoUpdate=true] - Run the effect's own animation loop. Set to false to drive it from outside by calling update(time) every frame.
      * @param {Element} [params.target] - An element to track instead of the pointer.
      * @param {boolean} [params.primeDistances=false] - Prime the initial distances to create a transition on load. Only available through params argument in constructor.
      * @param {boolean} [params.zIndex=false] - Set each node's z-index from its distance, so the nearest nodes sit on top.
@@ -177,6 +301,7 @@ export default class ProximityEffect extends EventTarget
         const param = (key, fallback) => Object.hasOwn(params, key) && params[key]!=null ? params[key] : fallback;
 
         this.#globalParams.primeDistances = Validate.boolean(param("primeDistances", false), "primeDistances");
+        this.autoUpdate   = param("autoUpdate", true);
 
         // set global parameter values (nodes come last, so their data is built once)
         this.scaleEffect  = param("scaleEffect", 1);
@@ -184,6 +309,7 @@ export default class ProximityEffect extends EventTarget
         this.runoff       = param("runoff", this.#DEFAULT_RUNOFF);
         this.attack       = param("attack", 1);
         this.decay        = param("decay", 1);
+        this.easeBy       = param("easeBy", "frame");
         this.tolerance    = param("tolerance", this.#DEFAULT_TOLERANCE);
         this.invert       = param("invert", false);
         this.zIndex       = param("zIndex", false);
@@ -201,9 +327,18 @@ export default class ProximityEffect extends EventTarget
         this.target       = param("target", null);
 
         this.nodes = nodes;
-        // after the nodes, since they need them
-        this.perspectiveOrigin = param("perspectiveOrigin", false);
-        this.touchDrag = param("touchDrag", false);
+        try
+        {
+            // after the nodes, since they need them
+            this.perspectiveOrigin = param("perspectiveOrigin", false);
+            this.touchDrag = param("touchDrag", false);
+        }
+        catch (error)
+        {
+            // let go of the nodes, so a later instance on them doesn't warn
+            this.destroy();
+            throw error;
+        }
 
 
         // finish setup once the document has loaded. Deferred even when it
@@ -274,7 +409,7 @@ export default class ProximityEffect extends EventTarget
     }
 
     /**
-     * Set the nodes to animate. Nodes that are no longer in the list get their original inline style back.
+     * Set the nodes to animate. Nodes that are no longer in the list get their original values back for the properties the effect set, and keep any other inline styles.
      * @param {NodeList|HTMLCollection|Array<Element>|Element} list - The nodes.
      * @throws {Error} If the instance has been destroyed.
      */
@@ -289,9 +424,17 @@ export default class ProximityEffect extends EventTarget
         {
             if (!keeping.has(data.node))
             {
-                this.#restoreInlineStyle(data);
+                this.#restoreWritten(data);
                 this.#resizeObserver?.unobserve(data.node);
                 this.#sizeReported.delete(data.node);
+                this.#letGo("node", data.node);
+            }
+        }
+        for (const node of nodes)
+        {
+            if (!kept.has(node))
+            {
+                this.#use("node", node);
             }
         }
 
@@ -301,7 +444,7 @@ export default class ProximityEffect extends EventTarget
         {
             this.#claimOriginParent();
         }
-        // nodes that left were given their whole inline style back already
+        // nodes that left were given their touch-action back already
         if (this.touchDrag===true)
         {
             this.#claimDrags();
@@ -480,7 +623,9 @@ export default class ProximityEffect extends EventTarget
             {
                 this.#restoreProperty(data, "zIndex");
             }
+            this.#written.delete("zIndex");
         }
+        this.#claimZIndex();
         this.#invalidate();
     }
 
@@ -770,6 +915,7 @@ export default class ProximityEffect extends EventTarget
 
     /**
      * Get the frame rate limit.
+     * @deprecated Use easeBy "time" for the same easing speed on every screen, or autoUpdate false to set the frame rate. Removed in 5.0.
      * @return {number|null} The frame rate, or null to follow the screen refresh.
      */
     get FPS()
@@ -779,6 +925,7 @@ export default class ProximityEffect extends EventTarget
 
     /**
      * Set the frame rate limit.
+     * @deprecated Use easeBy "time" for the same easing speed on every screen, or autoUpdate false to set the frame rate. Removed in 5.0.
      * @param {number|null|undefined|false} num - A positive frame rate, or null, undefined, false or 0 to follow the screen refresh.
      * @throws {TypeError} If the value is any other non-number (including "").
      * @throws {RangeError} If the value is negative, NaN or infinite.
@@ -792,6 +939,48 @@ export default class ProximityEffect extends EventTarget
         }
         this.#globalParams.FPS = off ? null : num;
         this.#lastFrameTime = undefined;
+    }
+
+
+
+
+
+    /**
+     * Whether the effect runs its own animation loop.
+     * @return {boolean} False when it's driven from outside with update(time).
+     */
+    get autoUpdate()
+    {
+        return this.#globalParams.autoUpdate;
+    }
+
+    /**
+     * Run the effect's own animation loop (true), or leave it to outside code
+     * to call update(time) every frame (false). Turning it off cancels the
+     * pending frame; turning it on starts the loop again if the effect isn't resting.
+     * @param {boolean} value - Whether to run the effect's own loop.
+     * @throws {TypeError} If the value is not a boolean.
+     */
+    set autoUpdate(value)
+    {
+        Validate.boolean(value, "autoUpdate");
+        if (value===this.#globalParams.autoUpdate)
+        {
+            return;
+        }
+        this.#globalParams.autoUpdate = value;
+        // the two clocks needn't agree, so the next frame starts the time step afresh
+        this.#lastDrawTime = undefined;
+        if (value)
+        {
+            this.#resumeLoop();
+        }
+        else
+        {
+            this.#stop();
+            // a change waiting for the cancelled frame tells the driver instead
+            this.#schedule();
+        }
     }
 
 
@@ -860,6 +1049,35 @@ export default class ProximityEffect extends EventTarget
     get motionReduced()
     {
         return this.#prefersReducedMotion && this.reducedMotion!=="ignore";
+    }
+
+
+
+    /**
+     * Get what attack and decay are measured by.
+     * @return {string} "frame" or "time".
+     */
+    get easeBy()
+    {
+        return this.#globalParams.easeBy;
+    }
+
+    /**
+     * Set what attack and decay are measured by. "frame" moves a node that
+     * fraction of the way each drawn frame, so easing is faster on a faster
+     * screen. "time" moves it that fraction each 60th of a second, so easing
+     * takes the same time on any screen, with any FPS, or from any driver.
+     * The two are the same at 60 Hz.
+     * @param {string} mode - "frame" or "time".
+     * @throws {RangeError} If the mode is not one of those.
+     */
+    set easeBy(mode)
+    {
+        if (!this.#VALID_EASE_BY.has(mode))
+        {
+            throw new RangeError(`ProximityEffect: '${String(mode)}' is not a valid easeBy. Use "frame" or "time".`);
+        }
+        this.#globalParams.easeBy = mode;
     }
 
 
@@ -968,6 +1186,18 @@ export default class ProximityEffect extends EventTarget
 
 
     /**
+     * Whether the nodes have settled: the last frame the loop drew changed
+     * nothing, and nothing has woken it since. Pausing doesn't change it.
+     * @return {boolean} True between the 'rest' and 'wake' events.
+     */
+    get resting()
+    {
+        return this.#atRest;
+    }
+
+
+
+    /**
      * Whether the instance has been destroyed.
      * @return {boolean} True once destroy() has been called.
      */
@@ -991,7 +1221,7 @@ export default class ProximityEffect extends EventTarget
     /**
      * Add a new style rule to the styles animation stack.
      * @param {string|Object} property - The predefined style rule as a string, or an object containing a CSS style configuration.
-     * @param {string} [property.rule] - The custom CSS style rule to use.
+     * @param {string} [property.rule] - The CSS property to write, in camelCase or kebab-case, or a custom property ("--name").
      * @param {string} [property.func] - The CSS function of the given style rule.
      * @param {number} [property.min] - The minimum style value.
      * @param {number} [property.max] - The maximum style value.
@@ -1077,6 +1307,7 @@ export default class ProximityEffect extends EventTarget
                 {
                     this.#restoreProperty(data, rule);
                 }
+                this.#written.delete(key);
             }
         }
 
@@ -1164,6 +1395,42 @@ export default class ProximityEffect extends EventTarget
 
 
 
+    /**
+     * Get the given node's eased value as of the last frame, from 0 (near) to 1 (far):
+     * the value its styles were drawn with, after attack and decay, with invert applied.
+     * Cheap enough to call for every node in each frame: nothing is copied.
+     * @param {Element} n - The node to check.
+     * @return {number|undefined} The value, or undefined before the first frame.
+     * @throws {RangeError} If the node isn't controlled by this instance.
+     */
+    valueFrom(n)
+    {
+        const index = this.#nodes.indexOf(n);
+        if (index<0)
+        {
+            throw new RangeError("ProximityEffect: that node is not controlled by this instance.");
+        }
+        return this.#easedValue(this.#nodeData[index]);
+    }
+
+
+
+    /**
+     * Get the given node index's eased value as of the last frame, from 0 (near) to 1 (far):
+     * the value its styles were drawn with, after attack and decay, with invert applied.
+     * Cheap enough to call for every node in each frame: nothing is copied.
+     * @param {number} i - The node index to check.
+     * @return {number|undefined} The value, or undefined before the first frame.
+     * @throws {TypeError} If the index is not a number.
+     * @throws {RangeError} If the index is not a whole number within the node list.
+     */
+    valueFromIndex(i)
+    {
+        return this.#easedValue(this.#nodeData[this.#checkIndex(i)]);
+    }
+
+
+
 
 
     /**
@@ -1234,6 +1501,8 @@ export default class ProximityEffect extends EventTarget
     {
         this.#paused = true;
         this.#stop();
+        // the time spent paused isn't a time step
+        this.#lastDrawTime = undefined;
     }
 
 
@@ -1246,14 +1515,15 @@ export default class ProximityEffect extends EventTarget
     {
         this.#assertAlive("resume");
         this.#paused = false;
-        this.#start();
+        this.#resumeLoop();
     }
 
 
 
     /**
      * Stop the effect for good: remove every listener, stop the animation loop
-     * and restore each node's original inline style. Safe to call more than once.
+     * and give each node its original values back for the properties the effect
+     * set, keeping any other inline styles. Safe to call more than once.
      */
     destroy()
     {
@@ -1270,10 +1540,12 @@ export default class ProximityEffect extends EventTarget
 
         for (const data of this.#nodeData)
         {
-            this.#restoreInlineStyle(data);
+            this.#restoreWritten(data);
+            this.#letGo("node", data.node);
         }
+        this.#written.clear();
         this.#releaseOriginParent();
-        // the nodes' touch-action went back with their inline style
+        // the nodes' touch-action went back with the other written properties
         this.#releaseDragArea();
     }
 
@@ -1442,11 +1714,12 @@ export default class ProximityEffect extends EventTarget
 
 
 
+    // by border box, so outside padding and border changes are seen too
     #observe(nodes)
     {
         for (const node of nodes)
         {
-            this.#resizeObserver?.observe(node);
+            this.#resizeObserver?.observe(node, { box: "border-box" });
         }
     }
 
@@ -1462,13 +1735,54 @@ export default class ProximityEffect extends EventTarget
 
 
 
-    // ask for the next frame without saying anything has changed
+    // ask for the next frame without saying anything has changed. With
+    // autoUpdate off, the driver draws the frames, so a resting effect that has
+    // something new tells it with 'wake' instead
     #schedule()
     {
-        if (this.#ready && !this.#paused && !this.#destroyed && this.#frameId===null
-            && document.visibilityState!=="hidden")
+        if (!this.#ready || this.#paused || this.#destroyed)
         {
-            this.#frameId = requestAnimationFrame(this.#onFrame);
+            return;
+        }
+        if (!this.autoUpdate)
+        {
+            if (this.#awake && this.#atRest && !this.#wakeQueued)
+            {
+                // never dispatched from inside the setter or event that caused it
+                this.#wakeQueued = true;
+                queueMicrotask(() => this.#queuedWake());
+            }
+        }
+        else if (document.visibilityState!=="hidden")
+        {
+            ProximityEffect.#due.add(this);
+            ProximityEffect.#frameId ??= requestAnimationFrame(ProximityEffect.#onFrame);
+        }
+    }
+
+
+
+    // a frame drawn since it was queued may have woken it already, and may
+    // have drawn the change and rested again, leaving nothing to wake for
+    #queuedWake()
+    {
+        this.#wakeQueued = false;
+        if (this.#awake && this.#atRest && !this.autoUpdate && this.#ready && !this.#paused && !this.#destroyed)
+        {
+            this.#atRest = false;
+            this.dispatchEvent(new Event("wake"));
+        }
+    }
+
+
+
+    // after pause() or a switch of driver: anything that changed meanwhile has
+    // already asked for a frame, and a settled effect with nothing new stays settled
+    #resumeLoop()
+    {
+        if (this.#awake || this.#changed || !this.#atRest || this.#followingTarget())
+        {
+            this.#schedule();
         }
     }
 
@@ -1493,27 +1807,38 @@ export default class ProximityEffect extends EventTarget
 
 
     // The observer reports after layout, in the same frame as the writes that
-    // caused it. Size changes the effect made itself can't move the centres,
-    // since #measure takes its styles off first, so only other changes count.
+    // caused it. It gives one entry per element, so the effect's own size
+    // changes can't be told apart from other code's in the same frame: both
+    // count, and the remeasure waits until the nodes settle, so a size-changing
+    // effect is measured once each time it goes still. #measure takes the
+    // effect's styles off first, so that measure can't report a change of its
+    // own. Custom properties are the exception: they're left on while
+    // measuring, so counting their resizes could measure, move and ease again
+    // in a loop. Nodes they were written to since the last report are skipped
+    // in the next one, which misses other code resizing the same node then. A
+    // driver can draw several frames before the browser lays out, so the marks
+    // are cleared here rather than per frame. With a layout style (width...)
+    // on the instance too, its custom writes aren't marked, so that the layout
+    // style's own resizes still count.
     // An element's first report is just its size when observing began; it was
     // measured then (in #init, or after nodes changed), so it's skipped.
     #resized(entries)
     {
-        let external = false;
+        let changed = false;
         for (const { target } of entries)
         {
             if (!this.#sizeReported.has(target))
             {
                 this.#sizeReported.add(target);
             }
-            else if (!this.#ownResizes.has(target))
+            else if (!this.#customResizes.has(target))
             {
-                external = true;
+                changed = true;
             }
         }
-        this.#ownResizes.clear();
+        this.#customResizes.clear();
 
-        if (external && this.#ready && !this.#destroyed)
+        if (changed && this.#ready && !this.#destroyed)
         {
             // sizes can change every frame (the page reflowing around nodes the
             // effect resizes, images loading), so measure once things settle
@@ -1529,6 +1854,10 @@ export default class ProximityEffect extends EventTarget
         if (document.visibilityState==="hidden")
         {
             this.#stop();
+            if (this.autoUpdate)
+            {
+                this.#lastDrawTime = undefined;
+            }
         }
         else
         {
@@ -1541,58 +1870,233 @@ export default class ProximityEffect extends EventTarget
 
     #stop()
     {
-        if (this.#frameId!==null)
+        const due = ProximityEffect.#due;
+        if (due.delete(this) && due.size===0 && ProximityEffect.#frameId!==null)
         {
-            cancelAnimationFrame(this.#frameId);
-            this.#frameId = null;
+            cancelAnimationFrame(ProximityEffect.#frameId);
+            ProximityEffect.#frameId = null;
         }
     }
 
 
 
-    // the one animation clock; FPS throttles it rather than running a second timer
-    #frame(timestamp)
+    // The one animation clock for every instance. The due set is taken and
+    // cleared first, so an instance that asks for a frame while this one runs
+    // gets the next.
+    static #sharedFrame(timestamp)
     {
-        this.#frameId = null;
+        ProximityEffect.#frameId = null;
+        const due = [...ProximityEffect.#due];
+        ProximityEffect.#due.clear();
+        ProximityEffect.#runFrames(due, timestamp, false);
+    }
 
-        const fps = this.FPS;
-        const due = !fps || this.#lastFrameTime===undefined
-            // 1ms tolerance, so 30fps on a 60Hz screen draws every other frame
-            || timestamp - this.#lastFrameTime >= 1000/fps - 1;
 
-        if (!due)
+
+    // One frame for several instances, in phases, each phase for all of them
+    // before the next, so every instance reads the page before any of them
+    // writes to it, and the page is laid out once however many there are:
+    //   1. begin: the FPS check, then remeasure if asked ('reflow')
+    //   2. read: the point, to see whether the frame is idle
+    //   3. before: 'wake' and 'beforeupdate'
+    //   4. read again, since those listeners may have changed the point or the page
+    //   5. write: draw
+    //   6. after: 'redraw' and 'rest', and ask for the next frame
+    // Idle instances skip 3 to 5. Run by the shared loop, and by a driven
+    // update(time) for one instance, whose exceptions go to its caller.
+    static #runFrames(instances, time, driven)
+    {
+        // a driver gets the error and decides what to do; the shared loop
+        // reports it and retries the instance, up to a point
+        const report = driven
+            ? (frame, err) => { throw err; }
+            : (frame, err) =>
+            {
+                frame.fx.#frameFailed();
+                reportFrameError(err);
+            };
+
+        // One phase for each instance still in the frame. One that a listener
+        // paused, destroyed or switched to the other driver leaves it, and one
+        // that throws is reported and dropped, so the others still draw.
+        const phase = (frames, step) => frames.filter(frame =>
         {
-            this.#schedule();
-            return;
+            if (!frame.fx.#inFrame(driven))
+            {
+                frame.fx.#leftFrame();
+                return false;
+            }
+            try
+            {
+                return step(frame)!==false;
+            }
+            catch (err)
+            {
+                report(frame, err);
+                return false;
+            }
+        });
+
+        // a listener in this phase can take a later instance out before it begins
+        let frames = instances.map(fx => ({ fx, time, awake: false, moved: false, idle: false, point: null }));
+        frames = frames.filter(frame =>
+        {
+            try
+            {
+                return frame.fx.#inFrame(driven) && frame.fx.#beginFrame(frame, driven);
+            }
+            catch (err)
+            {
+                report(frame, err);
+                return false;
+            }
+        });
+
+        const reads = frameReads();
+        frames = phase(frames, frame => frame.fx.#checkIdle(frame, reads));
+        frames = phase(frames, frame => frame.idle || frame.fx.#beforeDraw());
+        const again = frameReads();
+        frames = phase(frames, frame => frame.idle || frame.fx.#readForDraw(frame, again));
+        frames = phase(frames, frame => frame.idle || frame.fx.#drawFrame(frame));
+        phase(frames, frame => frame.fx.#endFrame(frame));
+    }
+
+
+
+    // whether this instance still takes part in a frame run by the shared loop or a driver
+    #inFrame(driven)
+    {
+        return !this.#destroyed && !this.#paused && this.autoUpdate!==driven;
+    }
+
+
+
+    // Taken out of a frame it had begun (paused, destroyed or switched driver
+    // by a listener). Whatever woke it is still waiting, so it asks again: on
+    // resume, from the shared loop, or with 'wake' to its driver.
+    #leftFrame()
+    {
+        this.#start();
+    }
+
+
+
+    // Dropped from a shared-loop frame by a throw. #beginFrame has already
+    // cleared #awake, so without asking again it would freeze mid-ease. The
+    // draw may have recorded distances it never wrote, so the next frame
+    // rewrites every node. After a few failures in a row it waits for the next
+    // outside change instead, which gets one more try.
+    #frameFailed()
+    {
+        this.#needsRewrite = true;
+        if (++this.#frameFailures <= this.#MAX_FRAME_RETRIES)
+        {
+            this.#start();
+        }
+    }
+
+
+
+    // Phase 1. In the shared loop, FPS throttles the one clock rather than
+    // running a second timer; a driver sets its own rate. Then remeasure if
+    // asked. Returns false if this instance's frame isn't due yet.
+    #beginFrame(frame, driven)
+    {
+        if (!driven)
+        {
+            const fps = this.FPS,
+                  due = !fps || this.#lastFrameTime===undefined
+                // 1ms tolerance, so 30fps on a 60Hz screen draws every other frame
+                || frame.time - this.#lastFrameTime >= 1000/fps - 1;
+            if (!due)
+            {
+                this.#schedule();
+                return false;
+            }
+            this.#lastFrameTime = frame.time;
         }
 
-        this.#lastFrameTime = timestamp;
-        const awake = this.#awake;
+        frame.awake = this.#awake;
         this.#awake = false;
-        // marks from earlier frames have already been reported, if they resized anything
-        this.#ownResizes.clear();
-
-        let moved = false;
         if (this.#needsMeasure || (this.#measureWhenSettled && !this.#changed))
         {
-            moved = this.#measure(this.#nodeData);
+            frame.moved = this.#measure(this.#nodeData);
         }
         else if (this.#needsPinnedMeasure)
         {
-            moved = this.#measure(this.#pinnedToMeasure());
+            frame.moved = this.#measure(this.#pinnedToMeasure());
         }
-        if (moved)
+        if (frame.moved)
         {
             this.dispatchEvent(new Event("reflow"));
         }
+        return true;
+    }
 
-        // when the only reason for this frame is following the target, and it
-        // hasn't moved, there's nothing to draw
-        const idle = !awake && !moved && !this.#changed;
-        if (!(idle && this.#followingTarget() && this.#samePoint(this.#targetPoint(), this.#lastTargetPoint)))
+
+
+    // Phase 2. A resting effect with nothing new has nothing to draw: the loop
+    // only runs such a frame to follow a target that hasn't moved, and a
+    // driver may call update() every frame.
+    #checkIdle(frame, reads)
+    {
+        frame.idle = !frame.awake && !frame.moved && !this.#changed && this.#atRest
+            && (!this.#followingTarget() || this.#samePoint(this.#targetPoint(reads), this.#lastTargetPoint));
+    }
+
+
+
+    // Phase 3. Outside code gets its turn before the frame is drawn, so
+    // changes it makes now (updateStyle(), setCoords()) show in this frame.
+    #beforeDraw()
+    {
+        if (this.#atRest)
         {
-            this.update();
+            this.#atRest = false;
+            this.dispatchEvent(new Event("wake"));
+        }
+        this.dispatchEvent(new Event("beforeupdate"));
+    }
+
+
+
+    // Phase 4. Node centres follow the page scroll; the point is read for drawing.
+    #readForDraw(frame, reads)
+    {
+        this.#followScroll(reads.scroll());
+        frame.point = this.#targetPoint(reads);
+    }
+
+
+
+    // phase 5
+    #drawFrame(frame)
+    {
+        this.#draw(this.#timeStep(frame.time), frame.point);
+        this.#lastDrawTime = frame.time;
+    }
+
+
+
+    // Phase 6
+    #endFrame(frame)
+    {
+        this.#frameFailures = 0;
+        if (!frame.idle)
+        {
             this.dispatchEvent(new Event("redraw"));
+            if (this.#destroyed)
+            {
+                return;
+            }
+
+            // settled once a drawn frame changes nothing and nothing is waiting
+            if (!this.#changed && !this.#measureWhenSettled && !this.#awake && !this.#needsMeasure)
+            {
+                this.#atRest = true;
+                this.#lastDrawTime = undefined;
+                this.dispatchEvent(new Event("rest"));
+            }
         }
 
         // keep going while nodes are still easing, or a measurement is waiting
@@ -1604,18 +2108,34 @@ export default class ProximityEffect extends EventTarget
         }
     }
 
+    // The ms since the last frame drawn in this awake run. The frame that wakes
+    // the effect has nothing to measure from (the gap since it rested can be
+    // seconds), so it counts as one nominal frame, as does a clock going
+    // backwards. A frame's timestamp can be a little before a manual update()
+    // drawn earlier in it (the frame's start, against performance.now()), so
+    // less than a frame back counts as no time.
+    #timeStep(time)
+    {
+        const dt = this.#lastDrawTime===undefined ? this.#NOMINAL_FRAME : time - this.#lastDrawTime;
+        if (dt<0)
+        {
+            return dt > -this.#NOMINAL_FRAME ? 0 : this.#NOMINAL_FRAME;
+        }
+        return Math.min(dt, this.#MAX_FRAME);
+    }
+
 
 
     // set coordinates take over from the target, so it needn't be watched
     #followingTarget()
     {
-        return this.target!=null && this.#coords===null && !this.#resting();
+        return this.target!=null && this.#coords===null && !this.#reducedToRest();
     }
 
 
 
     // reduced motion in "rest" mode: nothing is tracked, so the nodes stay at rest
-    #resting()
+    #reducedToRest()
     {
         return this.motionReduced && this.reducedMotion==="rest";
     }
@@ -1641,8 +2161,10 @@ export default class ProximityEffect extends EventTarget
     // three passes (write, read, write) so the page is laid out once, not
     // once per node. Only the properties that can move a node's box are put
     // back to their original values, one by one: replacing the whole cssText
-    // would make the browser redo layout for every node. Returns whether any
-    // node's position changed.
+    // would make the browser redo layout for every node. Custom properties are
+    // left on: most pages use them for paint, and taking them off would restyle
+    // everything that reads them. A page that uses one in layout gets its nodes
+    // measured with it applied. Returns whether any node's position changed.
     #measure(all)
     {
         if (all===this.#nodeData)
@@ -1656,15 +2178,15 @@ export default class ProximityEffect extends EventTarget
         this.#followScroll();
 
         const rules = [...new Map(this.#styleGroups.map(group => [group.key, group.rule])).entries()]
-                  .filter(([key]) => !PAINT_ONLY_RULES.has(key))
+                  .filter(([key]) => !paintOnly(key))
                   .map(([, rule]) => rule),
-              saved = all.map(data => rules.map(rule => data.node.style[rule]));
+              saved = all.map(data => rules.map(rule => readRule(data.node.style, rule)));
 
         for (const data of all)
         {
             for (const rule of rules)
             {
-                data.node.style[rule] = this.#originalValue(data, rule);
+                writeOriginal(data.node.style, rule, this.#originalValue(data, rule));
             }
         }
 
@@ -1682,7 +2204,7 @@ export default class ProximityEffect extends EventTarget
                   last = data.measured;
             rules.forEach((rule, r) =>
             {
-                node.style[rule] = saved[i][r];
+                writeRule(node.style, rule, saved[i][r]);
             });
             data.measured = {
                 x: (b.left+b.right )*0.5 - this.#dataOffset(node.dataset.offsetx),
@@ -1719,6 +2241,7 @@ export default class ProximityEffect extends EventTarget
         if (parent!==this.#originParent)
         {
             this.#releaseOriginParent();
+            this.#use("originParent", parent);
             this.#originParent = parent;
             this.#originParentValue = parent.style.perspectiveOrigin;
         }
@@ -1741,9 +2264,11 @@ export default class ProximityEffect extends EventTarget
             {
                 data.node.style.touchAction = "pinch-zoom";
             }
+            this.#written.set("touchAction", "touchAction");
         }
         else if (value)
         {
+            this.#use("dragArea", value);
             this.#dragArea = value;
             this.#dragAreaValue = value.style.touchAction;
             value.style.touchAction = "pinch-zoom";
@@ -1760,6 +2285,7 @@ export default class ProximityEffect extends EventTarget
             {
                 this.#restoreProperty(data, "touchAction");
             }
+            this.#written.delete("touchAction");
         }
         this.#releaseDragArea();
     }
@@ -1771,7 +2297,40 @@ export default class ProximityEffect extends EventTarget
         if (this.#dragArea)
         {
             this.#dragArea.style.touchAction = this.#dragAreaValue;
+            this.#letGo("dragArea", this.#dragArea);
             this.#dragArea = null;
+        }
+    }
+
+
+
+    // Record that this instance uses an element in a role (see USERS), and
+    // warn, once per instance, if another instance already uses it that way.
+    #use(role, element)
+    {
+        let users = USERS[role].get(element);
+        if (!users)
+        {
+            users = new Set();
+            USERS[role].set(element, users);
+        }
+        if (!this.#warnedShared && [...users].some(user => user!==this))
+        {
+            this.#warnedShared = true;
+            console.warn("ProximityEffect: another instance already uses this element, so the two will overwrite each other's styles. Give each instance its own elements, for example by wrapping the nodes for one of them. Put the styles that move or resize the box (such as transform) on the inner elements, since the inner ones are measured with the wrapper's transform applied.", element);
+        }
+        users.add(this);
+    }
+
+
+
+    #letGo(role, element)
+    {
+        const users = USERS[role].get(element);
+        users?.delete(this);
+        if (users?.size===0)
+        {
+            USERS[role].delete(element);
         }
     }
 
@@ -1782,6 +2341,7 @@ export default class ProximityEffect extends EventTarget
         if (this.#originParent)
         {
             this.#originParent.style.perspectiveOrigin = this.#originParentValue;
+            this.#letGo("originParent", this.#originParent);
             this.#originParent = null;
         }
     }
@@ -1872,10 +2432,10 @@ export default class ProximityEffect extends EventTarget
 
     // A page scroll moves every node that isn't fixed or sticky by exactly the
     // scroll distance, so their centres are shifted rather than remeasured.
-    #followScroll()
+    #followScroll(scroll = { x: window.scrollX, y: window.scrollY })
     {
-        const dx = window.scrollX - this.#scrollX,
-              dy = window.scrollY - this.#scrollY;
+        const dx = scroll.x - this.#scrollX,
+              dy = scroll.y - this.#scrollY;
 
         if (dx===0 && dy===0)
         {
@@ -1901,7 +2461,7 @@ export default class ProximityEffect extends EventTarget
         const target = evt.target;
         if (target===document)
         {
-            // update() moves the nodes that scroll with the page; the rest need measuring
+            // drawing moves the nodes that scroll with the page; the rest need measuring
             if (this.#nodeData.some(data => data.scrollsWithPage===false))
             {
                 this.#needsPinnedMeasure = true;
@@ -1961,7 +2521,11 @@ export default class ProximityEffect extends EventTarget
 
     // Group the stack by CSS property, so functions that share one (transform,
     // filter) are written together, with the first style's spelling. Plain
-    // properties come first, in stack order.
+    // properties come first, in stack order. A group resizes if it can move
+    // nodes other than by transform (width, font size...), so a scroll has to
+    // remeasure every node. Custom properties don't count, since most pages use
+    // them for paint; nodes moved by one used in layout aren't remeasured on
+    // scroll (or, see #resized, when it resizes them).
     #groupStyles()
     {
         const plain = [],
@@ -1971,22 +2535,42 @@ export default class ProximityEffect extends EventTarget
         {
             const item    = { index, func: style.func, unit: style.unit || "" },
                   key     = ruleKey(style.rule),
-                  resizes = !SIZE_NEUTRAL_RULES.has(key);
+                  custom  = isCustomProperty(key),
+                  resizes = !custom && !SIZE_NEUTRAL_RULES.has(key);
             if (!style.func)
             {
-                plain.push({ rule: style.rule, key, resizes, items: [item] });
+                plain.push({ rule: style.rule, key, custom, resizes, items: [item] });
             }
             else
             {
                 if (!funcs.has(key))
                 {
-                    funcs.set(key, { rule: style.rule, key, resizes, transform: TRANSFORM_RULES.has(key), items: [] });
+                    funcs.set(key, { rule: style.rule, key, custom, resizes, transform: TRANSFORM_RULES.has(key), items: [] });
                 }
                 funcs.get(key).items.push(item);
             }
         });
 
         this.#styleGroups = [...plain, ...funcs.values()];
+        const layout = this.#styleGroups.some(group => group.resizes);
+        for (const group of this.#styleGroups)
+        {
+            this.#written.set(group.key, group.rule);
+            // see #resized
+            group.masksResize = group.custom && !layout;
+        }
+        this.#claimZIndex();
+    }
+
+
+
+    // z-index is written while it's on and there's a style to draw
+    #claimZIndex()
+    {
+        if (this.#globalParams.zIndex && this.#styleGroups.length>0)
+        {
+            this.#written.set("zIndex", "zIndex");
+        }
     }
 
 
@@ -2147,6 +2731,17 @@ export default class ProximityEffect extends EventTarget
 
 
 
+    // The value the node's styles were drawn with. primeDistances seeds
+    // lastDelta before anything is drawn, so wait for the first frame (which
+    // sets distance) to report it. One place, so a per-style form (4.3's
+    // channels) and stepped output can be added here.
+    #easedValue(data)
+    {
+        return data.distance===undefined ? undefined : data.lastDelta;
+    }
+
+
+
     // copies of the public fields only, so callers can't change the running
     // effect, and internal bookkeeping stays free to change
     #readNodeData(data, prop)
@@ -2177,7 +2772,7 @@ export default class ProximityEffect extends EventTarget
 
 
 
-    // a node's original inline value for one CSS property, parsed once and kept
+    // a node's original inline value and priority for one CSS property, parsed once and kept
     #originalValue(data, rule)
     {
         data.originals ??= new Map();
@@ -2185,22 +2780,26 @@ export default class ProximityEffect extends EventTarget
         {
             this.#scratchStyle ??= document.createElement("div").style;
             this.#scratchStyle.cssText = data.style;
-            data.originals.set(rule, this.#scratchStyle[rule]);
+            data.originals.set(rule, {
+                value:    readRule(this.#scratchStyle, rule),
+                priority: this.#scratchStyle.getPropertyPriority(cssName(rule))
+            });
         }
         return data.originals.get(rule);
     }
 
 
 
-    // put back a node's whole original inline style, and no empty style
-    // attribute if it didn't have one
-    #restoreInlineStyle(data)
+    // put back a node's original value for each property the instance has
+    // written, leaving the rest of its inline style (including anything the
+    // page has set since) alone, and no empty style attribute if it had none
+    #restoreWritten(data)
     {
-        if (data.hadStyle)
+        for (const rule of this.#written.values())
         {
-            data.node.style.cssText = data.style;
+            this.#restoreProperty(data, rule);
         }
-        else
+        if (!data.hadStyle && data.node.style.length===0)
         {
             data.node.removeAttribute("style");
         }
@@ -2211,7 +2810,7 @@ export default class ProximityEffect extends EventTarget
     // put back a node's original inline value for one CSS property
     #restoreProperty(data, rule)
     {
-        data.node.style[rule] = this.#originalValue(data, rule);
+        writeOriginal(data.node.style, rule, this.#originalValue(data, rule));
     }
 
 
@@ -2225,10 +2824,11 @@ export default class ProximityEffect extends EventTarget
 
 
 
-    // the point being tracked: manual coords, then target, then pointer
-    #targetPoint()
+    // The point being tracked: manual coords, then target, then pointer. The
+    // page is read through reads, so instances in one frame share the reads.
+    #targetPoint(reads = frameReads())
     {
-        if (this.#resting())
+        if (this.#reducedToRest())
         {
             return null;
         }
@@ -2238,24 +2838,22 @@ export default class ProximityEffect extends EventTarget
         }
         if (this.target)
         {
-            const b = this.target.getBoundingClientRect();
-            return {
-                x: (b.left + b.right)*0.5,
-                y: (b.top + b.bottom)*0.5
-            };
+            return reads.center(this.target);
         }
-        return this.#pointer ?? this.#heldPoint();
+        return this.#pointer ?? this.#heldPoint(reads);
     }
 
 
 
     // the held point in viewport coordinates, at the current page scroll
-    #heldPoint()
+    #heldPoint(reads = frameReads())
     {
-        return this.#held && {
-            x: this.#held.x - window.scrollX,
-            y: this.#held.y - window.scrollY
-        };
+        if (!this.#held)
+        {
+            return null;
+        }
+        const scroll = reads.scroll();
+        return { x: this.#held.x - scroll.x, y: this.#held.y - scroll.y };
     }
 
 
@@ -2285,7 +2883,7 @@ export default class ProximityEffect extends EventTarget
     /**
      * A frame was drawn by the animation loop. Only frames that are drawn
      * dispatch it, so an idle effect dispatches nothing. Calling update()
-     * directly doesn't dispatch it.
+     * directly doesn't dispatch it, unless autoUpdate is off.
      * @event ProximityEffect#redraw
      * @type {Event}
      */
@@ -2295,6 +2893,30 @@ export default class ProximityEffect extends EventTarget
      * a container scroll, a change of nodes...). Dispatched before that frame
      * is drawn.
      * @event ProximityEffect#reflow
+     * @type {Event}
+     */
+
+    /**
+     * A frame is about to be drawn. Changes made in a listener (updateStyle(),
+     * setCoords()...) show in this frame.
+     * @event ProximityEffect#beforeupdate
+     * @type {Event}
+     */
+
+    /**
+     * The effect has something to draw after resting. With autoUpdate on,
+     * dispatched at the start of the frame that draws it. With autoUpdate off,
+     * dispatched in a microtask after the change, so a driver that stopped on
+     * 'rest' knows to start calling update(time) again.
+     * @event ProximityEffect#wake
+     * @type {Event}
+     */
+
+    /**
+     * A drawn frame changed nothing and nothing is waiting: the nodes have
+     * settled. A driver can stop calling update(time) until 'wake', unless it
+     * follows a target element.
+     * @event ProximityEffect#rest
      * @type {Event}
      */
 
@@ -2380,26 +3002,74 @@ export default class ProximityEffect extends EventTarget
 
 
     /**
-     * Draw one frame now: work out each node's distance from the target and
-     * write its styles. The animation loop calls this by itself, so it's only
-     * needed to draw while paused, or to draw straight away. It doesn't
-     * dispatch 'redraw', and does nothing once the instance is destroyed.
+     * Draw a frame now.
+     *
+     * With autoUpdate on (the default), this only works out each node's
+     * distance from the target and writes its styles: no remeasuring and no
+     * events. The animation loop draws by itself, so it's only needed to draw
+     * while paused, or to draw straight away. While the effect is easing, the
+     * draw takes its share of the loop's time step, so calling it often doesn't
+     * make easing by time faster.
+     *
+     * With autoUpdate off, this runs the whole frame the loop would have run:
+     * remeasuring after a resize or scroll, and the 'reflow', 'wake',
+     * 'beforeupdate', 'redraw' and 'rest' events. It does nothing before 'ready'.
+     *
+     * While paused, it draws once with no events, in both modes. It does
+     * nothing once the instance is destroyed.
+     * @param {number} [time=performance.now()] - The frame's time in ms, on the same clock as performance.now() and requestAnimationFrame timestamps. Only used with autoUpdate off.
+     * @throws {TypeError} If time is given and isn't a number.
+     * @throws {RangeError} If time is NaN or infinite.
      */
-    update()
+    update(time)
     {
         if (this.#destroyed)
         {
             return;
         }
+        if (time!==undefined)
+        {
+            Validate.finite(time, "time");
+        }
+        if (this.#paused)
+        {
+            const reads = frameReads();
+            this.#followScroll(reads.scroll());
+            this.#draw(this.#NOMINAL_FRAME, this.#targetPoint(reads));
+        }
+        else if (this.autoUpdate)
+        {
+            // While the loop runs, a draw here takes its share of the loop's
+            // time step, so extra calls don't speed up easing by time. A
+            // resting effect keeps no clock, so its next wake starts afresh.
+            const reads = frameReads(),
+                  now   = performance.now();
+            this.#followScroll(reads.scroll());
+            this.#draw(this.#timeStep(now), this.#targetPoint(reads));
+            if (!this.#atRest)
+            {
+                this.#lastDrawTime = now;
+            }
+        }
+        else if (this.#ready)
+        {
+            ProximityEffect.#runFrames([this], time ?? performance.now(), true);
+        }
+    }
 
-        // the layout reads (page scroll, a target's position) happen before any
-        // style is written; node centres are measured separately and cached
-        this.#followScroll();
-        const point   = this.#targetPoint(),
-              groups  = this.#styleGroups,
+
+
+    // Work out each node's distance from the point, ease it and write its
+    // styles. dt is the frame's time step in ms, for easing by time. Nothing
+    // here reads the page: the caller has read the point and followed the
+    // page scroll first, and node centres are measured separately and cached.
+    #draw(dt, point)
+    {
+        const groups  = this.#styleGroups,
               rewrite = this.#needsRewrite,
-              instant = this.motionReduced,
-              { invert, attack, decay, tolerance, direction, zIndex, perspective, scaleEffect } = this.#globalParams,
+              { invert, tolerance, direction, zIndex, perspective, scaleEffect } = this.#globalParams,
+              // worked out once a frame, not once a node
+              { attack, decay } = this.#rates(dt),
               threshold = this.#globalParams.threshold * scaleEffect,
               runoff    = this.#globalParams.runoff * scaleEffect;
 
@@ -2445,8 +3115,8 @@ export default class ProximityEffect extends EventTarget
             // apply easing (the first frame starts where it is, unless primed;
             // with reduced motion there's no easing at all)
             const last = data.lastDelta,
-                  rate = instant ? 1 : AdashaUtils.xor(td>last, invert) ? decay : attack;
-            let d = last===undefined ? td : last+(td-last)*rate;
+                  rate = AdashaUtils.xor(td>last, invert) ? decay : attack;
+            let d = last===undefined ? td : this.#ease(last, td, rate);
 
             // easing only approaches its target, so snap once close enough to come to rest
             if (rate>0 && Math.abs(td-d)<=tolerance)
@@ -2474,6 +3144,37 @@ export default class ProximityEffect extends EventTarget
 
 
 
+    // This frame's easing step for each direction: the fraction of the
+    // remaining way a node moves. By frame, it's the rate itself. By time, the
+    // rate is the step for a 60 Hz frame, and the part left to go shrinks by
+    // (1-rate) every 60th of a second, so a frame of dt ms keeps
+    // (1-rate)**(dt/nominal) of it. 1 and 0 stay 1 and 0. Reduced motion
+    // doesn't ease at all.
+    #rates(dt)
+    {
+        if (this.motionReduced)
+        {
+            return { attack: 1, decay: 1 };
+        }
+        const { attack, decay, easeBy } = this.#globalParams;
+        if (easeBy==="frame")
+        {
+            return { attack, decay };
+        }
+        const frames = Math.max(dt, this.#MIN_FRAME) / this.#NOMINAL_FRAME;
+        return { attack: 1 - (1-attack)**frames, decay: 1 - (1-decay)**frames };
+    }
+
+
+
+    // one easing step from last towards target
+    #ease(last, target, rate)
+    {
+        return last + (target-last)*rate;
+    }
+
+
+
     #writeStyles(data, d, groups, zIndex, invert, perspective)
     {
         const style = data.node.style;
@@ -2492,10 +3193,17 @@ export default class ProximityEffect extends EventTarget
                     ? `${value==="" ? "" : " "}${func}(${val}${unit})`
                     : `${val}${unit}`;
             }
-            style[group.rule] = value;
-            if (group.resizes)
+            if (group.custom)
             {
-                this.#ownResizes.add(data.node);
+                style.setProperty(group.rule, value);
+                if (group.masksResize)
+                {
+                    this.#customResizes.add(data.node);
+                }
+            }
+            else
+            {
+                style[group.rule] = value;
             }
         }
 

@@ -14,7 +14,7 @@
 <main>
     <h1>ProximityEffect demos</h1>
     <p>Each demo animates a set of elements by their distance from the pointer. Touch and pen work too, while touching the screen. If you've asked your system for reduced motion, the elements stay at rest. Every demo has a button to pause it.</p>
-    <p>The source of each page is short and commented, and shows the parameters and styles it uses. See the <a href="https://github.com/Adasha/proximity-effect">README</a> for the full documentation.</p>
+    <p>The source of each page is short and commented, and shows the parameters and styles it uses. See the <a href="https://github.com/Adasha/proximity-effect/tree/master/docs">documentation</a> for every option.</p>
 
     <dl>
         <dt><a href="bubbles.html">Bubbles</a></dt>
@@ -38,11 +38,17 @@
         <dt><a href="scatter.html">Scatter</a></dt>
         <dd>The letters or words of a poem are scattered in 3D and gather near the pointer, with a <code>redraw</code> listener adding blur.</dd>
 
+        <dt><a href="mix.html">Mix</a></dt>
+        <dd>One custom property, <code>--proximity</code>, from 0 to 1, and the page's CSS does the rest: a colour blend with <code>color-mix()</code>, a size with <code>calc()</code>, and a paused <code>@keyframes</code> animation scrubbed by the value.</dd>
+
         <dt><a href="pulse.html">Pulse</a></dt>
         <dd>900 squares distort around the pointer, with a threshold that changes every frame.</dd>
 
         <dt><a href="comet.html">Comet</a></dt>
         <dd>A full-screen 3D field and a comet you can throw. Three effects on the same tiles follow it as a <code>target</code> element, and a slow <code>decay</code> leaves its wake. With optional sound from Tone.js.</dd>
+
+        <dt><a href="driven.html">Driven</a></dt>
+        <dd>The page runs its own animation loop and draws the effect from it, with <code>autoUpdate: false</code> and <code>update(time)</code>. The loop sleeps when the effect rests, and a draw rate control shows what <code>easeBy: "time"</code> is for.</dd>
 
         <dt><a href="playground.html">Playground</a></dt>
         <dd>Controls for the main properties, to see what each one does.</dd>

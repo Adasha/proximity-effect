@@ -1,6 +1,10 @@
 // Runs tests/bench.html in headless Chrome and prints the results.
 //
-//   node scripts/bench.js [--n 1000,5000] [--styles all|filter|layout] [--baseline <dir>] [--chrome <path>]
+//   node scripts/bench.js [--n 1000,5000] [--styles all|filter|layout] [--instances 1,5] [--target]
+//                         [--baseline <dir>] [--chrome <path>]
+//
+// --instances splits the nodes between that many instances (a list runs each).
+// --target has them follow a moving element instead of the pointer.
 //
 // --baseline serves another copy of src/ (for example a git worktree of an
 // older commit) and benchmarks it alongside the current one.
@@ -15,6 +19,8 @@ const { values: args } = parseArgs({
     options: {
         n:        { type: "string", default: "1000,5000" },
         styles:   { type: "string", default: "all" },
+        instances:{ type: "string", default: "1" },
+        target:   { type: "boolean", default: false },
         baseline: { type: "string" },
         chrome:   { type: "string" },
     },
@@ -22,6 +28,7 @@ const { values: args } = parseArgs({
 
 const root   = resolve(import.meta.dirname, "..");
 const sizes  = args.n.split(",").map(Number);
+const counts = args.instances.split(",").map(Number);
 const libs   = { current: "/src/ProximityEffect.js" };
 const mounts = { "/": root };
 if (args.baseline)
@@ -35,9 +42,9 @@ const server  = await serve(mounts);
 const browser = await launch(args.chrome);
 
 
-async function run(lib, n)
+async function run(lib, n, instances)
 {
-    const page = await browser.open(`${server.origin}/tests/bench.html?n=${n}&styles=${args.styles}&lib=${lib}`);
+    const page = await browser.open(`${server.origin}/tests/bench.html?n=${n}&styles=${args.styles}&instances=${instances}&target=${args.target ? 1 : 0}&lib=${lib}`);
     // poll rather than await a promise, so a page error can't hang the run
     for (let i=0; i<600; i++)
     {
@@ -49,7 +56,7 @@ async function run(lib, n)
         }
         await new Promise(done => setTimeout(done, 100));
     }
-    throw new Error(`Benchmark timed out (${lib}, n=${n}).`);
+    throw new Error(`Benchmark timed out (${lib}, n=${n}, instances=${instances}).`);
 }
 
 
@@ -57,17 +64,20 @@ try
 {
     for (const n of sizes)
     {
-        for (const [name, lib] of Object.entries(libs))
+        for (const instances of counts)
         {
-            const result = await run(lib, n);
-            console.log(`\n${name}, ${n} nodes, ${args.styles} styles`);
-            for (const [key, value] of Object.entries(result))
+            for (const [name, lib] of Object.entries(libs))
             {
-                if (key==="n" || key==="lib" || key==="styles")
+                const result = await run(lib, n, instances);
+                console.log(`\n${name}, ${n} nodes, ${instances} instance${instances===1 ? "" : "s"}, ${args.styles} styles${args.target ? ", target" : ""}`);
+                for (const [key, value] of Object.entries(result))
                 {
-                    continue;
+                    if (["n", "lib", "styles", "instances", "target"].includes(key))
+                    {
+                        continue;
+                    }
+                    console.log(`  ${key.padEnd(24)} ${JSON.stringify(value)}`);
                 }
-                console.log(`  ${key.padEnd(24)} ${JSON.stringify(value)}`);
             }
         }
     }

@@ -4,6 +4,36 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+## [4.2.0] - 2026-12-09
+
+For working with other code on the page: CSS custom properties, rest events, a pre-frame hook, driving the effect from your own loop, and easing that doesn't depend on the frame rate. Several instances on a page now share one frame. No breaking changes.
+
+### Added
+
+- `resting`, and `rest` and `wake` events, say when the nodes have settled and when they start moving again, so code that waits for the effect to go still no longer has to check every node each frame.
+- `valueFrom()` and `valueFromIndex()` return a node's eased value, the one its styles were drawn with, so code driven from the effect follows `attack` and `decay`. Unlike `getNodeIndexData(i, "lastDelta")`, they copy nothing, so they suit a `redraw` listener that reads every node. `distanceFrom()` is unchanged and still returns the value before easing.
+- A custom style's `rule` can be a CSS custom property, such as `--proximity`, so the page's CSS can do the rest with `calc()`: mix colours with `color-mix()`, scrub a paused `@keyframes` animation, or anything else that reads a number. The name is checked like any other rule, and the value is still one number plus a known unit. Custom properties aren't taken off while the nodes are measured, so one used in layout is measured with it applied. A new Mix demo shows all three.
+- A `beforeupdate` event at the start of each frame the loop draws. Changes made in a listener, such as `updateStyle()` or `setCoords()`, show in that frame, so outside animation keeps in step with the effect.
+- `autoUpdate: false` (a parameter and property) stops the instance running its own animation loop, so a page with its own (a GSAP ticker, a game loop) can draw the frames by calling `update(time)`. A driven `update()` does everything the loop's frame does: it measures again after a resize or scroll, and dispatches `reflow`, `wake`, `beforeupdate`, `redraw` and `rest`. A resting driven effect dispatches `wake` as soon as something changes, so the driver can sleep on `rest` and start again on `wake`. `FPS` does nothing while it's off. With `autoUpdate` on, `update()` is unchanged.
+- `easeBy: "time"` (a parameter and property) makes easing take the same time on any screen. `attack` and `decay` are then the step for a 60 Hz frame, scaled by how long each frame took, so a 120 Hz screen, an `FPS` limit or a driver that draws less often all ease at the same speed as 60 Hz. The default, `"frame"`, keeps today's easing, once per drawn frame. At 60 Hz the two are the same. `"time"` becomes the default in 5.0.
+
+### Changed
+
+- Instances on a page share one animation frame, and every instance reads the page before any of them writes, so the page is laid out once a frame instead of once per instance. With 20 instances following a moving target, a frame's script time drops from about 4 ms to 1.5 ms with paint-only styles, and from about 12 ms to 1.5 ms with a style that changes layout, such as `width`. One instance costs the same as before. Instances driven with `autoUpdate: false` aren't part of the shared frame.
+- With several instances, their events now come in phases: every instance's `beforeupdate` before any of them draws, then every `redraw` and `rest`. Before, each instance ran its whole frame in turn. A `redraw` listener that reads another instance's values now gets that frame's, not the one before. Each instance's own events come in the same order as before. An exception in one instance's frame is reported and no longer stops the others drawing.
+- An instance that takes on an element another instance already uses (a node, an element passed as `touchDrag`, or the parent it sets `perspective-origin` on) logs one console warning. The two instances overwrite each other's styles, as before. Give each its own elements, for example by wrapping the nodes for one of them.
+- The README is now a short introduction, and the full documentation is in [`docs/`](docs/README.md), split by topic: getting started, how it works, options, styles, methods, events, working with other code, accessibility, performance and known issues. `docs/API.md` is replaced by the reference files there.
+
+### Deprecated
+
+- `FPS`, to be removed in 5.0. For the same easing speed on every screen, use `easeBy: "time"`. To draw less often, or in step with other animation on the page, use `autoUpdate: false` and draw from your own loop. It still works, with no console warning.
+
+### Fixed
+
+- `destroy()`, and dropping nodes from `nodes`, no longer throw away inline styles your own code set on the nodes after the instance was created. Each node gets its original value back only for the properties the effect set (the animated properties, plus `z-index` and `touch-action` if it set them), and its other inline styles are left alone. A property that both your code and the effect set still goes back to the value it had when the instance was created.
+- A change to a node's padding or border made by other code is now noticed, and the nodes are measured again. Before, only changes to its content size were.
+- With a style that changes the nodes' size (such as a custom `width`), a size change that other code made to a node in the same frame as the effect was missed until the next scroll or resize. Now it's noticed. The cost is one remeasure each time the nodes stop easing, about 15 ms with 1000 nodes animating `width`, on a frame where the effect has nothing left to draw. A custom property style still skips its own size changes, since it isn't taken off while measuring.
+
 ## [4.1.0] - 2026-11-22
 
 For touch screens and responsive layouts. No breaking changes.
@@ -114,7 +144,7 @@ Measured with `npm run bench` (headless Chrome, 1,000 and 5,000 nodes, four styl
 - `jitterX` and `jitterY`, for jitter on one axis, and `jitterMethod`.
 - `setCoords()`, `getCoords()` and `clearCoords()`, to track a fixed point instead of the pointer or a target.
 - `FPS` works: it limits the frame rate. (In 2.1.19 it only applied to the broken `"enterframe"` mode.)
-- A complete API reference in [`docs/API.md`](docs/API.md), replacing the unfinished wiki page, and a rewritten README.
+- A complete API reference in `docs/API.md` (now split by topic in [`docs/`](docs/README.md)), replacing the unfinished wiki page, and a rewritten README.
 - Automated test suite, linting and continuous integration.
 - `demos/a11y.html`, an accessible demo with a pause control, keyboard focus as the target and a reduced-motion setting, and `npm run a11y`, which checks every demo in headless Chrome with axe-core plus checks axe can't make (text contrast under `filter: opacity()`, reduced motion, focus following).
 - The demos are rewritten and moved to `demos/`, with an index page. Each has a pause button, a real title and description, and respects reduced motion. Demos that depended on files outside the repository, or duplicated another, are removed.
@@ -146,7 +176,7 @@ Measured with `npm run bench` (headless Chrome, 1,000 and 5,000 nodes, four styl
 8. If you drove the effect by dispatching `mousemove` events, call `setCoords()` instead, or dispatch `pointermove` events with `isPrimary: true`. If you called `updatePointer()` or `reflowEvent()`, use `setCoords()` or `setCenterPoints()`.
 9. Remove any workarounds for instances created after the page loaded (such as calling `setCenterPoints()` on `load`); they now start by themselves.
 10. Call `destroy()` when you've finished with an instance, for example before removing its elements in a single-page app.
-11. The effect now stays at rest for users who prefer reduced motion. If your effect doesn't move anything, consider `reducedMotion: "snap"`; see [Accessibility](README.md#accessibility).
+11. The effect now stays at rest for users who prefer reduced motion. If your effect doesn't move anything, consider `reducedMotion: "snap"`; see [Accessibility](docs/accessibility.md).
 
 ## [2.1.19] - 2020-08-12
 
@@ -160,7 +190,8 @@ Measured with `npm run bench` (headless Chrome, 1,000 and 5,000 nodes, four styl
 
 - First release on npm without a pre-release tag. Earlier versions weren't recorded in a changelog.
 
-[Unreleased]: https://github.com/Adasha/proximity-effect/compare/v4.1.0...HEAD
+[Unreleased]: https://github.com/Adasha/proximity-effect/compare/v4.2.0...HEAD
+[4.2.0]: https://www.npmjs.com/package/proximity-effect/v/4.2.0
 [4.1.0]: https://www.npmjs.com/package/proximity-effect/v/4.1.0
 [4.0.0]: https://www.npmjs.com/package/proximity-effect/v/4.0.0
 [2.1.19]: https://www.npmjs.com/package/proximity-effect/v/2.1.19

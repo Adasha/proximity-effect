@@ -3,6 +3,7 @@
 // line must fail to.
 
 import ProximityEffect, {
+    type EaseBy,
     type NodeData,
     type Point,
     type PointerLeave,
@@ -27,7 +28,7 @@ const params: ProximityEffectParams = {
     threshold: 10, runoff: 200, invert: true, direction: "horizontal", attack: 0.5, decay: 0.2,
     offsetX: 1, offsetY: 2, jitter: 3, jitterX: 4, jitterY: 5, jitterMethod: "gaussian",
     tolerance: 0.01, FPS: 30, target: el, primeDistances: true, zIndex: true, perspectiveOrigin: true, perspective: 500, reducedMotion: "snap",
-    scaleEffect: 0.5, pointerLeave: "hold", touchDrag: el,
+    scaleEffect: 0.5, pointerLeave: "hold", touchDrag: el, autoUpdate: false, easeBy: "time",
 };
 const pe = new ProximityEffect(el, params);
 new ProximityEffect(el, { FPS: false, target: null, threshold: null });
@@ -43,6 +44,8 @@ new ProximityEffect(el, { direction: "diagonal" });
 new ProximityEffect(el, { reducedMotion: "off" });
 // @ts-expect-error unknown pointerLeave
 new ProximityEffect(el, { pointerLeave: "keep" });
+// @ts-expect-error unknown easeBy
+new ProximityEffect(el, { easeBy: "second" });
 // @ts-expect-error touchDrag takes an element, not a selector
 new ProximityEffect(el, { touchDrag: "#stage" });
 // @ts-expect-error unknown parameter
@@ -71,6 +74,8 @@ pe.perspective = false;
 assert<number | null>(pe.perspective);
 pe.attack = 1;
 pe.decay = 1;
+pe.easeBy = "frame";
+assert<EaseBy>(pe.easeBy);
 pe.scaleEffect = 2;
 assert<number>(pe.scaleEffect);
 pe.offsetX = 1;
@@ -80,6 +85,10 @@ pe.jitterX = 1;
 pe.jitterY = 1;
 pe.jitterMethod = "normal";
 pe.direction = "vertical";
+pe.autoUpdate = false;
+assert<boolean>(pe.autoUpdate);
+// @ts-expect-error autoUpdate is a boolean
+pe.autoUpdate = null;
 pe.FPS = 60;
 pe.FPS = null;
 assert<number | null>(pe.FPS);
@@ -93,6 +102,7 @@ assert<boolean | Element>(pe.touchDrag);
 assert<boolean>(pe.motionReduced);
 assert<Point | null>(pe.pointer);
 assert<boolean>(pe.paused);
+assert<boolean>(pe.resting);
 assert<boolean>(pe.destroyed);
 // @ts-expect-error read-only
 pe.totalNodes = 3;
@@ -102,6 +112,8 @@ pe.boundary = 3;
 pe.motionReduced = true;
 // @ts-expect-error read-only
 pe.paused = true;
+// @ts-expect-error read-only
+pe.resting = true;
 // @ts-expect-error not a number
 pe.threshold = "10";
 // @ts-expect-error unknown method
@@ -113,6 +125,7 @@ pe.addStyle("blur", [0, 10]);
 pe.addStyle("hueRotate", [{ value: 0, scatter: 10, scatterMethod: "normal" }, 90], { id: "hue" });
 pe.addStyle({ rule: "letter-spacing", unit: "px", min: 0 }, [4, 0]);
 pe.addStyle({ rule: "transform", func: "perspective", unit: "px" }, [100, 50], null);
+pe.addStyle({ rule: "--proximity" }, [1, 0], { id: "proximity" });
 // @ts-expect-error unknown preset
 pe.addStyle("color", [0, 1]);
 // @ts-expect-error a custom style needs a rule
@@ -143,6 +156,8 @@ style.rule = "width";
 // methods
 assert<number | undefined>(pe.distanceFrom(el));
 assert<number | undefined>(pe.distanceFromIndex(0));
+assert<number | undefined>(pe.valueFrom(el));
+assert<number | undefined>(pe.valueFromIndex(0));
 pe.clearTarget();
 assert<Point | null>(pe.getCoords());
 pe.setCoords(1, 2);
@@ -151,9 +166,10 @@ pe.setCenterPoints();
 pe.pause();
 pe.resume();
 pe.update();
+pe.update(performance.now());
 pe.destroy();
-// @ts-expect-error update takes no arguments
-pe.update(16);
+// @ts-expect-error time is a number
+pe.update("16");
 // @ts-expect-error private
 pe.updatePointer(new PointerEvent("pointermove"));
 // @ts-expect-error private
@@ -178,5 +194,9 @@ pe.getNodeData(el, "scrollsWithPage");
 pe.addEventListener("ready", (evt) => assert<Event>(evt));
 pe.addEventListener("redraw", function () { assert<ProximityEffect>(this); });
 pe.addEventListener("reflow", () => {}, { once: true });
+for (const type of ["beforeupdate", "wake", "rest"] as const)
+{
+    pe.addEventListener(type, (evt) => assert<Event>(evt));
+}
 pe.removeEventListener("redraw", () => {});
 pe.addEventListener("custom", () => {});

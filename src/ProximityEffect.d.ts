@@ -24,6 +24,9 @@ export type ReducedMotion = "rest" | "snap" | "ignore";
 /** What to do when a touch or pen lifts. */
 export type PointerLeave = "rest" | "hold";
 
+/** What attack and decay are measured by: each drawn frame, or each 60th of a second. */
+export type EaseBy = "frame" | "time";
+
 /** The names of the preset styles accepted by addStyle(). */
 export type PresetStyle =
     | "translateX" | "translateY" | "translateZ"
@@ -55,6 +58,8 @@ export interface ProximityEffectParams
     attack?: number | null;
     /** Easing rate (0 to 1) as the target moves away. Default 1 (no easing). */
     decay?: number | null;
+    /** What attack and decay are measured by: each drawn frame ("frame", so easing is faster on faster screens), or each 60th of a second ("time", the same on any screen). The two match at 60 Hz. Default "frame". */
+    easeBy?: EaseBy | null;
     /** Multiplies every pixel distance in the effect: threshold, runoff, offsets, jitter and px style values. Not perspective. Negative values become 0. Default 1. */
     scaleEffect?: number | null;
     /** Shifts every node's centre horizontally, in pixels; a positive value moves it left. Adds to each node's data-offsetx. Default 0. */
@@ -71,8 +76,13 @@ export interface ProximityEffectParams
     jitterMethod?: RandomMethod | null;
     /** How close (0 to 1) easing must get to its target before snapping to it. Default 0.0001. */
     tolerance?: number | null;
-    /** A frame rate limit, or a falsy value to follow the screen refresh. Default null. */
+    /**
+     * A frame rate limit, or a falsy value to follow the screen refresh. Does nothing while `autoUpdate` is off. Default null.
+     * @deprecated Use `easeBy: "time"` for the same easing speed on every screen, or `autoUpdate: false` to set the frame rate yourself. Removed in 5.0.
+     */
     FPS?: number | false | null;
+    /** Run the effect's own animation loop. False leaves it to outside code to call `update(time)` every frame. Default true. */
+    autoUpdate?: boolean | null;
     /** An element to track instead of the pointer. Default null. */
     target?: Element | null;
     /** Start every node at its far value and ease in. Constructor only. Default false. */
@@ -94,7 +104,7 @@ export interface ProximityEffectParams
 /** A custom style for addStyle(). */
 export interface CustomStyle
 {
-    /** The CSS property, in camelCase or kebab-case. */
+    /** The CSS property, in camelCase or kebab-case, or a custom property such as "--proximity". */
     rule: string;
     /** A CSS function wrapping the value, such as "perspective". */
     func?: string;
@@ -184,10 +194,16 @@ export interface ProximityEffectEventMap
 {
     /** The instance is set up, once the document has loaded. Always asynchronous. */
     ready: Event;
-    /** The animation loop drew a frame. */
+    /** A frame is about to be drawn. Changes made in a listener show in that frame. */
+    beforeupdate: Event;
+    /** A frame was drawn, by the animation loop or a driven `update(time)`. */
     redraw: Event;
     /** A remeasure found that a node moved. */
     reflow: Event;
+    /** The nodes settled: a frame changed nothing. A driver can stop calling `update(time)` until `wake`, unless it follows a target element. */
+    rest: Event;
+    /** There's something to draw after `rest`. With `autoUpdate` off, dispatched in a microtask after the change, so a driver knows to start again. */
+    wake: Event;
 }
 
 
@@ -222,6 +238,9 @@ export default class ProximityEffect extends EventTarget
     set attack(value: number);
     get decay(): number;
     set decay(value: number);
+    /** What attack and decay are measured by. "time" eases at the same speed on any screen; "frame" (the default) is faster on faster screens. */
+    get easeBy(): EaseBy;
+    set easeBy(mode: EaseBy);
     get scaleEffect(): number;
     set scaleEffect(value: number);
     get offsetX(): number;
@@ -238,8 +257,13 @@ export default class ProximityEffect extends EventTarget
     set jitterMethod(method: RandomMethod);
     get direction(): Direction;
     set direction(direction: Direction);
+    /** @deprecated Use `easeBy = "time"` for the same easing speed on every screen, or `autoUpdate = false` to set the frame rate yourself. Removed in 5.0. */
     get FPS(): number | null;
+    /** @deprecated Use `easeBy = "time"` for the same easing speed on every screen, or `autoUpdate = false` to set the frame rate yourself. Removed in 5.0. */
     set FPS(value: number | false | null | undefined);
+    /** Whether the effect runs its own animation loop. Turning it off cancels the pending frame; turning it on starts the loop again if the effect isn't resting. */
+    get autoUpdate(): boolean;
+    set autoUpdate(value: boolean);
     get tolerance(): number;
     set tolerance(value: number);
     get reducedMotion(): ReducedMotion;
@@ -253,6 +277,8 @@ export default class ProximityEffect extends EventTarget
     /** The last pointer position, or null before it moves and after it leaves the page. With pointerLeave "hold", the held point after a touch or pen lifts. */
     get pointer(): Point | null;
     get paused(): boolean;
+    /** Whether the nodes have settled, between the `rest` and `wake` events. */
+    get resting(): boolean;
     get destroyed(): boolean;
 
     addStyle(property: PresetStyle | CustomStyle, keyframes: Keyframes, params?: StyleParams | null): void;
@@ -262,6 +288,9 @@ export default class ProximityEffect extends EventTarget
     updateStyle(name: string, keyframes: Keyframes): boolean;
     distanceFrom(node: Element): number | undefined;
     distanceFromIndex(index: number): number | undefined;
+    /** The node's eased value as of the last frame (0 near, 1 far), which its styles were drawn with. Nothing is copied. */
+    valueFrom(node: Element): number | undefined;
+    valueFromIndex(index: number): number | undefined;
     clearTarget(): void;
     getCoords(): Point | null;
     setCoords(x: number, y: number): void;
@@ -275,8 +304,13 @@ export default class ProximityEffect extends EventTarget
     getNodeIndexData(index: number): NodeData;
     getNodeIndexData<K extends keyof NodeData>(index: number, prop: K): NodeData[K];
     hasNodeIndexData(index: number, prop: keyof NodeData): boolean;
-    /** Draw one frame now. */
-    update(): void;
+    /**
+     * Draw a frame now. With `autoUpdate` on, this only draws: no remeasuring and no events.
+     * With it off, it runs the whole frame the loop would have (remeasuring and the loop events),
+     * at `time` (ms, on the `performance.now()` clock; default now), and does nothing before `ready`.
+     * While paused, it draws once with no events, in both modes.
+     */
+    update(time?: number): void;
 
     addEventListener<K extends keyof ProximityEffectEventMap>(type: K, listener: (this: ProximityEffect, evt: ProximityEffectEventMap[K]) => void, options?: boolean | AddEventListenerOptions): void;
     addEventListener(type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions): void;
